@@ -1,0 +1,48 @@
+{
+  "name": "fluidcad-lasercut",
+  "version": "0.1.0",
+  "description": "Lasercut panel joinery (simple tabs, finger joints, boxes) and flat SVG export for FluidCAD",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "fluidcad-lasercut": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "prepublishOnly": "npm run build"
+  },
+  "peerDependencies": {
+    "fluidcad": "^0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "fluidcad": "0.1.0",
+    "typescript": "^5.8.0"
+  },
+  "keywords": [
+    "fluidcad",
+    "lasercut",
+    "cad",
+    "finger-joints",
+    "svg",
+    "parametric"
+  ],
+  "license": "GPL-2.0-or-later"
+}
