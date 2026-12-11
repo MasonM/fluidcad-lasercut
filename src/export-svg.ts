@@ -1,27 +1,16 @@
 import { existsSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import {
-  Assembly,
-  ModuleExports,
-  PartDefinition,
-  createParamRegistry,
-  type AssemblyExportPose,
-  type init,
-} from 'fluidcad';
-import { insert } from 'fluidcad/core';
+import { dirname, resolve } from 'node:path';
+import type { AssemblyExportPose } from 'fluidcad';
+import { FluidCadServer, LocalSceneHost, type SceneRenderedData } from 'fluidcad/server/api';
 import type { ExportFlatSvgOptions, ExportFlatSvgResult, PanelPlacement } from './types.js';
 
-type FluidCADEngine = Awaited<ReturnType<typeof init>>;
-type FluidCADScene = ReturnType<FluidCADEngine['startScene']>;
-
-const importedEntryPaths = new Map<string, number>();
-
-function entryImportUrl(entryPath: string): string {
-  const count = importedEntryPaths.get(entryPath) ?? 0;
-  importedEntryPaths.set(entryPath, count + 1);
-  const baseUrl = pathToFileURL(entryPath).href;
-  return count === 0 ? baseUrl : `${baseUrl}?fluidcad_lasercut=${count}`;
+interface Bounds3D {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
 }
 
 /** Walk upward from `startDir` to locate the project's `init.js`. */
@@ -40,103 +29,22 @@ export function findInitFile(startDir: string): string | null {
   }
 }
 
-function modelBaseName(filePath: string): string {
-  return basename(filePath)
-    .replace(/\.(assembly|part|fluid)\.[cm]?js$/i, '')
-    .replace(/\.[cm]?js$/i, '');
-}
-
-function isAssemblyEntry(filePath: string): boolean {
-  return /\.assembly\.[cm]?js$/i.test(filePath);
-}
-
-function isPartDefinition(value: unknown): value is PartDefinition<unknown> {
-  return (
-    value instanceof PartDefinition ||
-    (typeof value === 'object' &&
-      value !== null &&
-      typeof (value as { getType?: unknown }).getType === 'function' &&
-      (value as { getType(): unknown }).getType() === 'part-definition')
-  );
-}
-
-function isAssemblyDefinition(value: unknown): value is Assembly<unknown> {
-  return (
-    value instanceof Assembly ||
-    (typeof value === 'object' &&
-      value !== null &&
-      typeof (value as { getType?: unknown }).getType === 'function' &&
-      (value as { getType(): unknown }).getType() === 'assembly')
-  );
-}
-
-async function loadEngineFromInit(initPath: string): Promise<FluidCADEngine> {
-  const absInit = resolve(initPath);
-  if (!existsSync(absInit)) {
-    throw new Error(`FluidCAD init.js not found at "${absInit}".`);
-  }
-  const mod = await import(pathToFileURL(absInit).href);
-  const engine = await mod.default;
-  if (
-    !engine ||
-    typeof engine.startScene !== 'function' ||
-    typeof engine.startAssemblyScene !== 'function' ||
-    typeof engine.exportAssembly !== 'function' ||
-    typeof engine.exportShapes !== 'function'
-  ) {
-    throw new Error(
-      `"${absInit}" did not default-export a FluidCAD engine promise (expected \`export default await init()\`).`,
-    );
-  }
-  return engine as FluidCADEngine;
-}
-
-function assertNoBuildErrors(scene: FluidCADScene): void {
-  const errors: string[] = [];
-  for (const obj of scene.getAllSceneObjects()) {
-    const rendered = scene.getRenderedObject(obj);
-    if (rendered?.hasError) {
-      errors.push(`${rendered.name}: ${rendered.errorMessage ?? 'unknown build error'}`);
+function assertRenderedOk(server: FluidCadServer, rendered: SceneRenderedData | null): SceneRenderedData {
+  if (!rendered) {
+    const compileErr = server.getCompileError();
+    if (compileErr) {
+      throw new Error(`FluidCAD model failed to compile: ${compileErr.message}`);
     }
+    throw new Error(server.describeMissingEngine() ?? 'FluidCAD did not render a scene.');
   }
-  if (errors.length > 0) {
-    throw new Error(`FluidCAD model failed to build:\n  - ${errors.join('\n  - ')}`);
+  if (rendered.objectErrors.length > 0) {
+    const lines = rendered.objectErrors.map((e) => `${e.name}: ${e.message}`);
+    throw new Error(`FluidCAD model failed to build:\n  - ${lines.join('\n  - ')}`);
   }
+  return rendered;
 }
 
-function collectVisibleSolidIds(scene: FluidCADScene): string[] {
-  const shapeIds: string[] = [];
-  for (const obj of scene.getAllSceneObjects()) {
-    if (obj.isContainer()) {
-      continue;
-    }
-    const rendered = scene.getRenderedObject(obj);
-    if (!rendered || !rendered.visible) {
-      continue;
-    }
-    for (const shape of rendered.sceneShapes) {
-      if (shape.shapeType === 'solid' && !shape.isMetaShape && !shape.isGuide) {
-        shapeIds.push(shape.shapeId);
-      }
-    }
-  }
-  return shapeIds;
-}
-
-interface Bounds3D {
-  minX: number;
-  minY: number;
-  minZ: number;
-  maxX: number;
-  maxY: number;
-  maxZ: number;
-}
-
-function measureShapeBounds(
-  engine: FluidCADEngine,
-  scene: FluidCADScene,
-  shapeIds: readonly string[],
-): Bounds3D | null {
+function measureShapeBounds(server: FluidCadServer, shapeIds: readonly string[]): Bounds3D | null {
   let minX = Infinity;
   let minY = Infinity;
   let minZ = Infinity;
@@ -146,8 +54,8 @@ function measureShapeBounds(
   let found = false;
 
   for (const shapeId of shapeIds) {
-    const props = engine.getShapeProperties(scene, shapeId);
-    if (!props) {
+    const props = server.getShapeProperties(shapeId);
+    if (!props?.boundingBox) {
       continue;
     }
     found = true;
@@ -162,26 +70,29 @@ function measureShapeBounds(
   return found ? { minX, minY, minZ, maxX, maxY, maxZ } : null;
 }
 
-function exportAssemblyFlat(
-  engine: FluidCADEngine,
-  scene: FluidCADScene,
-  name: string,
+function exportRenderedAssemblyFlat(
+  server: FluidCadServer,
   spacing: number,
   svgOpts: { strokeWidth?: number; margin?: number },
 ): ExportFlatSvgResult {
-  const asmData = engine.getAssemblyData(scene);
-  if (!asmData || asmData.instances.length === 0) {
+  const instances = server.getRenderedInstances();
+  if (instances.length === 0) {
     throw new Error('The assembly has no part instances to export.');
   }
 
-  const instanceShapeIds = engine.getInstanceShapeIds(scene);
+  const boundsByPartId = new Map<string, Bounds3D | null>();
   const livePoses: AssemblyExportPose[] = [];
   const panels: PanelPlacement[] = [];
   let cursorY = 0;
 
-  for (const inst of asmData.instances) {
-    const shapeIds = instanceShapeIds?.get(inst.instanceId) ?? [];
-    const bounds = measureShapeBounds(engine, scene, shapeIds);
+  for (const inst of instances) {
+    let bounds = boundsByPartId.get(inst.partId);
+    if (bounds === undefined) {
+      const partProps = server.getPartProperties(inst.partId);
+      bounds = partProps ? measureShapeBounds(server, partProps.shapeIds) : null;
+      boundsByPartId.set(inst.partId, bounds);
+    }
+
     if (!bounds) {
       livePoses.push({
         instanceId: inst.instanceId,
@@ -216,16 +127,12 @@ function exportAssemblyFlat(
     cursorY += height + spacing;
   }
 
-  const outcome = engine.exportAssembly(scene, {
-    name,
-    format: 'svg',
-    plane: 'top',
-    svg: svgOpts,
+  const outcome = server.exportAssembly(
+    { format: 'svg', plane: 'top', svg: svgOpts },
     livePoses,
-  });
-
-  if (!outcome.ok) {
-    throw new Error(`FluidCAD SVG export failed: ${outcome.reason}`);
+  );
+  if (!outcome || !outcome.ok) {
+    throw new Error(`FluidCAD SVG export failed: ${outcome?.reason ?? 'no assembly rendered'}`);
   }
 
   return {
@@ -251,115 +158,76 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions): Promise<Expo
     throw new Error(`spacing must be a non-negative finite number, got ${spacing}.`);
   }
 
-  const initPath = options.initPath
-    ? resolve(options.initPath)
-    : findInitFile(dirname(entryPath));
-  if (!initPath) {
+  const initPath = options.initPath ? resolve(options.initPath) : findInitFile(dirname(entryPath));
+  if (!initPath || !existsSync(initPath)) {
     throw new Error(
       `Could not find init.js in "${dirname(entryPath)}" or any parent directory. Pass initPath / --init explicitly.`,
     );
   }
 
-  const engine = await loadEngineFromInit(initPath);
-  const name = modelBaseName(entryPath);
+  const workspacePath = dirname(initPath);
   const svgOpts = {
     ...(options.strokeWidth !== undefined ? { strokeWidth: options.strokeWidth } : {}),
     ...(options.margin !== undefined ? { margin: options.margin } : {}),
   };
 
-  const entryUrl = entryImportUrl(entryPath);
+  const host = new LocalSceneHost(undefined, { linkEngine: false });
+  const server = new FluidCadServer(host);
+  const sessionsToDestroy = new Set<string>();
 
-  if (isAssemblyEntry(entryPath)) {
-    const scene = engine.startAssemblyScene();
-    try {
-      engine.setCurrentFile(entryPath);
-      createParamRegistry();
-
-      const mod = await import(entryUrl);
-      const resolvedEntries: [string, unknown][] = [];
-      for (const [k, v] of Object.entries(mod)) {
-        resolvedEntries.push([k, await ModuleExports.resolve(v)]);
-      }
-      scene.refuseUnexportedParts(resolvedEntries, entryPath);
-
-      // If the assembly file only exported Assembly definitions without calling insert() at top level,
-      // insert each exported assembly so its parts are included in the flat sheet.
-      const beforeData = engine.getAssemblyData(scene);
-      if (!beforeData || beforeData.instances.length === 0) {
-        const exportedAssemblies = resolvedEntries
-          .map(([, v]) => v)
-          .filter(isAssemblyDefinition);
-        for (const asm of exportedAssemblies) {
-          insert(asm).grounded();
-        }
-      }
-
-      engine.renderScene(scene);
-      assertNoBuildErrors(scene);
-
-      return exportAssemblyFlat(engine, scene, name, spacing, svgOpts);
-    } finally {
-      engine.disposeScene(scene);
-    }
-  }
-
-  // .part.js (or .fluid.js) entry file
-  let partScene: FluidCADScene | null = engine.startScene();
   try {
-    engine.setCurrentFile(entryPath);
-    createParamRegistry();
-
-    const mod = await import(entryUrl);
-    const resolvedEntries: [string, unknown][] = [];
-    for (const [k, v] of Object.entries(mod)) {
-      resolvedEntries.push([k, await ModuleExports.resolve(v)]);
+    await server.init(workspacePath);
+    const missing = server.describeMissingEngine();
+    if (missing) {
+      throw new Error(missing);
     }
-    partScene.refuseUnexportedParts(resolvedEntries, entryPath);
 
-    const exportedParts = resolvedEntries
-      .filter(([k]) => k !== 'default')
-      .map(([, v]) => v)
-      .filter(isPartDefinition);
+    const rendered = assertRenderedOk(server, await server.processFile(entryPath, true));
+    if (server.getCurrentFileName()) {
+      sessionsToDestroy.add(server.getCurrentFileName());
+    }
 
-    // If a .part.js file exports multiple parts, lay them out flat via an AssemblyScene so they don't overlap.
-    if (exportedParts.length > 1) {
-      engine.disposeScene(partScene);
-      partScene = null;
-      const flatScene = engine.startAssemblyScene();
-      try {
-        engine.setCurrentFile(entryPath);
-        createParamRegistry();
-        for (const def of exportedParts) {
-          insert(def).grounded();
-        }
-        engine.renderScene(flatScene);
-        assertNoBuildErrors(flatScene);
-        return exportAssemblyFlat(engine, flatScene, name, spacing, svgOpts);
-      } finally {
-        engine.disposeScene(flatScene);
+    if (rendered.sceneKind === 'assembly') {
+      return exportRenderedAssemblyFlat(server, spacing, svgOpts);
+    }
+
+    // For a .part.js file exporting multiple part() definitions, render them through an in-memory
+    // assembly so they are laid out flat without overlapping at the origin.
+    const partRows = rendered.result.filter(
+      (row: { type?: string; parentId?: string | null }) => row?.type === 'part' && !row.parentId,
+    );
+    if (partRows.length > 1) {
+      const virtualAsmPath = resolve(dirname(entryPath), '__fluidcad_lasercut_flat__.assembly.js');
+      const virtualCode = [
+        `import { insert } from 'fluidcad/core';`,
+        `import * as parts from ${JSON.stringify(entryPath)};`,
+        `for (const [k, v] of Object.entries(parts)) {`,
+        `  if (k !== 'default' && v && typeof v === 'object' && v.getType?.() === 'part-definition') {`,
+        `    insert(v).grounded();`,
+        `  }`,
+        `}`,
+      ].join('\n');
+
+      assertRenderedOk(server, await server.updateLiveCode(virtualAsmPath, virtualCode));
+      if (server.getCurrentFileName()) {
+        sessionsToDestroy.add(server.getCurrentFileName());
       }
+      return exportRenderedAssemblyFlat(server, spacing, svgOpts);
     }
 
-    partScene.materializeLeftoverDefinitions?.();
-    engine.renderScene(partScene);
-    assertNoBuildErrors(partScene);
-
-    const shapeIds = collectVisibleSolidIds(partScene);
-    if (shapeIds.length === 0) {
-      throw new Error('The part file produced no solid geometry to export.');
+    const exported = server.exportShapes('all', { format: 'svg', plane: 'top', svg: svgOpts });
+    if (!exported || 'reason' in exported) {
+      throw new Error(`FluidCAD SVG export failed: ${exported?.reason ?? 'no shapes rendered'}`);
     }
 
-    const bounds = measureShapeBounds(engine, partScene, shapeIds);
-    const result = engine.exportShapes(partScene, shapeIds, {
-      format: 'svg',
-      plane: 'top',
-      svg: svgOpts,
-    });
-
+    const shapeIds = (server.getShapesList()?.shapes ?? [])
+      .filter((s) => s.kind === 'solid')
+      .map((s) => s.shapeId);
+    const bounds = measureShapeBounds(server, shapeIds);
     const panels: PanelPlacement[] = bounds
       ? [
           {
-            name: exportedParts[0]?.getDisplayName() ?? name,
+            name: partRows[0]?.name ?? exported.fileName,
             x: bounds.minX,
             y: bounds.minY,
             width: bounds.maxX - bounds.minX,
@@ -369,14 +237,16 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions): Promise<Expo
       : [];
 
     return {
-      svg: typeof result.data === 'string' ? result.data : Buffer.from(result.data).toString('utf8'),
-      fileName: result.fileName,
+      svg: typeof exported.data === 'string' ? exported.data : Buffer.from(exported.data).toString('utf8'),
+      fileName: exported.fileName,
       panels,
-      ...(result.warnings ? { warnings: result.warnings } : {}),
+      ...(exported.warnings ? { warnings: exported.warnings } : {}),
     };
   } finally {
-    if (partScene) {
-      engine.disposeScene(partScene);
+    for (const session of sessionsToDestroy) {
+      server.destroySession(session);
     }
+    server.closeCurrentFile();
+    await host.server?.close();
   }
 }
