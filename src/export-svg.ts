@@ -96,7 +96,7 @@ function exportRenderedAssemblyFlat(
   spacing: number,
   pack: boolean,
   svgOpts: { strokeWidth?: number; margin?: number },
-  thicknessFilter?: number,
+  materialFilter?: string,
 ): ExportFlatSvgResult {
   const instances = server.getRenderedInstances();
   if (instances.length === 0) {
@@ -155,8 +155,8 @@ function exportRenderedAssemblyFlat(
   }
 
   if (solidEntries.length === 0) {
-    if (thicknessFilter !== undefined) {
-      throw new Error(`No panels matched thickness ${thicknessFilter} mm.`);
+    if (materialFilter !== undefined) {
+      throw new Error(`No panels matched material "${materialFilter}".`);
     }
     throw new Error('The assembly has no solid panels to export.');
   }
@@ -329,19 +329,13 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
     throw new Error(`spacing must be a non-negative finite number, got ${spacing}.`);
   }
 
-  if (options.thickness !== undefined) {
-    if (!Number.isFinite(options.thickness) || options.thickness <= 0) {
-      throw new Error(`thickness filter must be a positive number, got ${options.thickness}.`);
-    }
-  }
-
   const svgOpts = {
     ...(options.strokeWidth !== undefined ? { strokeWidth: options.strokeWidth } : {}),
     ...(options.margin !== undefined ? { margin: options.margin } : {}),
   };
 
   return withFlatExportContext(
-    { flatExport: true, thicknessFilter: options.thickness },
+    { flatExport: true, materialFilter: options.material },
     async () => {
       const host = new LocalSceneHost(undefined, { linkEngine: false });
       const server = new FluidCadServer(host);
@@ -354,22 +348,13 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
           throw new Error(missing);
         }
 
-        if (options.params) {
-          for (const [label, value] of Object.entries(options.params)) {
-            const err = server.setParam(entryPath, label, value);
-            if (err) {
-              throw new Error(`Invalid parameter override "${label}": ${err}`);
-            }
-          }
-        }
-
         const rendered = assertRenderedOk(server, await server.processFile(entryPath, true));
         if (server.getCurrentFileName()) {
           sessionsToDestroy.add(server.getCurrentFileName());
         }
 
         if (rendered.sceneKind === 'assembly') {
-          return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts, options.thickness);
+          return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts, options.material);
         }
 
         // For a .part.js file exporting multiple part() definitions (or a single part with pack,
@@ -393,21 +378,12 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
             `}`,
           ].join('\n');
 
-          if (options.params) {
-            for (const [label, value] of Object.entries(options.params)) {
-              const err = server.setParam(virtualAsmPath, label, value);
-              if (err) {
-                throw new Error(`Invalid parameter override "${label}": ${err}`);
-              }
-            }
-          }
-
           assertRenderedOk(server, await server.updateLiveCode(virtualAsmPath, virtualCode));
           if (server.getCurrentFileName()) {
             sessionsToDestroy.add(server.getCurrentFileName());
           }
           if (server.getRenderedInstances().length > 0) {
-            return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts, options.thickness);
+            return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts, options.material);
           }
           if (hasLasercutMetadata) {
             throw new Error(
@@ -421,8 +397,8 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
           .filter((s) => s.kind === 'solid')
           .map((s) => s.shapeId);
         if (shapeIds.length === 0) {
-          if (options.thickness !== undefined) {
-            throw new Error(`No panels matched thickness ${options.thickness} mm.`);
+          if (options.material !== undefined) {
+            throw new Error(`No panels matched material "${options.material}".`);
           }
           throw new Error('The model has no solid panels to export.');
         }

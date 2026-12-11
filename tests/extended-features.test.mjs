@@ -89,7 +89,7 @@ describe('noJointPoints, livingHinges, and lasercutBend (OCCT)', () => {
   });
 });
 
-describe('thickness filtering, param overrides, unbent export & readSvgSubpaths', () => {
+describe('material filtering, unbent export & readSvgSubpaths', () => {
   let tempDir;
 
   before(() => {
@@ -101,33 +101,26 @@ describe('thickness filtering, param overrides, unbent export & readSvgSubpaths'
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('parses -t/--thickness and repeatable -D/--param CLI flags', () => {
-    const parsed = parseCliArgs([
-      '-e', 'model.assembly.js',
-      '--pack',
-      '-t', '3.2',
-      '-D', 'inner_length=644',
-      '-D', 'show_back=false',
-      '--param', 'label=test',
-    ]);
-    assert.equal(parsed.thickness, 3.2);
-    assert.deepEqual(parsed.params, { inner_length: 644, show_back: false, label: 'test' });
+  it('parses -m/--material CLI flag', () => {
+    const parsed = parseCliArgs(['-e', 'model.assembly.js', '--pack', '-m', 'thin']);
+    assert.equal(parsed.material, 'thin');
+    assert.equal(parsed.pack, true);
   });
 
-  it('exports only matching thickness, applies param overrides, and unbends lasercutBend', async () => {
+  it('exports only matching material, unbends lasercutBend, and extracts subpaths', async () => {
     const asmPath = resolve(tempDir, 'multi-sheet.assembly.js');
     writeFileSync(
       asmPath,
       `
-import { assembly, insert, param, part } from 'fluidcad/core';
+import { assembly, insert, part } from 'fluidcad/core';
 import { lasercutBend, lasercutoutSquare } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
 
 export const thinStrip = part('Thin Strip', () => {
-  const len = param('strip_len', 50);
-  const thin = param('thin_th', 3.2);
+  const thin = 3.2;
   const body = lasercutoutSquare({
     thickness: thin,
-    x: len,
+    material: 'thin',
+    x: 70,
     y: 16,
     livingHinges: [{ x: 20, y: 0, width: 9, height: 16, pitch: 1.5, bridge: 3, slotWidth: 0.4 }],
   });
@@ -135,9 +128,9 @@ export const thinStrip = part('Thin Strip', () => {
 });
 
 export const thickPlate = part('Thick Plate', () => {
-  const thick = param('thick_th', 9.02);
   lasercutoutSquare({
-    thickness: thick,
+    thickness: 9.02,
+    material: 'thick',
     x: 40,
     y: 25,
     circlesRemove: [{ radius: 4, x: 20, y: 12.5 }],
@@ -145,11 +138,8 @@ export const thickPlate = part('Thick Plate', () => {
 });
 
 export const main = assembly('Main', () => {
-  const len = param('strip_len', 50);
-  const thin = param('thin_th', 3.2);
-  const thick = param('thick_th', 9.02);
-  insert(thinStrip, { strip_len: len, thin_th: thin }).grounded();
-  insert(thickPlate, { thick_th: thick }).translate(0, 40, 0).grounded();
+  insert(thinStrip).grounded();
+  insert(thickPlate).translate(0, 40, 0).grounded();
 });
 `,
     );
@@ -158,12 +148,11 @@ export const main = assembly('Main', () => {
       workspace: resolve(ROOT, 'examples'),
       entry: asmPath,
       pack: true,
-      thickness: 3.2,
-      params: { strip_len: 70 },
+      material: 'thin',
       margin: 0,
     });
     assert.equal(thinExport.panels.length, 1);
-    // Unbent developed length must match overridden strip_len=70 (not bent length)
+    // Unbent developed length must match 70 mm (not bent length)
     assertClose(Math.max(thinExport.panels[0].width, thinExport.panels[0].height), 70, 0.05);
     const thinSubpaths = readSvgSubpaths(thinExport.svg);
     assert.equal(thinSubpaths.length, 1);
@@ -172,12 +161,46 @@ export const main = assembly('Main', () => {
       workspace: resolve(ROOT, 'examples'),
       entry: asmPath,
       pack: true,
-      thickness: 9.02,
+      material: 'thick',
       margin: 0,
     });
     assert.equal(thickExport.panels.length, 1);
     // Outer rectangle + circular hole -> 2 closed subpaths
     const thickSubpaths = readSvgSubpaths(thickExport.svg);
     assert.equal(thickSubpaths.length, 2);
+  });
+
+  it('filters panels by material even when two materials share the same thickness', async () => {
+    const asmPath = resolve(tempDir, 'materials.assembly.js');
+    writeFileSync(
+      asmPath,
+      `
+import { assembly, insert, part } from 'fluidcad/core';
+import { lasercutoutSquare } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
+
+export const ply = part('Ply', () => {
+  lasercutoutSquare({ thickness: 3, material: 'plywood', x: 50, y: 20 });
+});
+
+export const felt = part('Felt', () => {
+  lasercutoutSquare({ thickness: 3, material: 'felt', x: 30, y: 15 });
+});
+
+export const main = assembly('Main', () => {
+  insert(ply).grounded();
+  insert(felt).translate(0, 30, 0).grounded();
+});
+`,
+    );
+
+    const res = await exportFlatSvg({
+      workspace: resolve(ROOT, 'examples'),
+      entry: asmPath,
+      material: 'felt',
+      margin: 0,
+    });
+    assert.equal(res.panels.length, 1);
+    assertClose(res.panels[0].width, 30, 0.05);
+    assertClose(res.panels[0].height, 15, 0.05);
   });
 });

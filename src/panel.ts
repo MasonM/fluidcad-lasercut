@@ -3,7 +3,7 @@ import { getSceneManager } from 'fluidcad';
 import { color as applyColor, extrude, fuse, property, sketch, subtract } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
-import { matchesThicknessFilter } from './context.js';
+import { matchesMaterialFilter } from './context.js';
 import {
   boundsOfPoints,
   directionToAngle,
@@ -28,7 +28,7 @@ const SLIT_EDGE_OVERHANG = 0.01;
 export const PART_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 export const PART_ID_PROPERTY = 'lasercutPartId';
 export const FLIP_FOR_CUT_PROPERTY = 'lasercutFlipForCut';
-export const THICKNESS_PROPERTY = 'lasercutThickness';
+export const MATERIAL_PROPERTY = 'lasercutMaterial';
 
 function buildSlit(slit: Slit, panelThickness: number): ISceneObject {
   const width = slit.thickness ?? panelThickness;
@@ -121,7 +121,7 @@ function cutLivingHinge(
 /**
  * Create a laser-cut panel from a 2D polygon outline in the XY plane (extruded along +Z by `thickness`).
  * Call this inside a FluidCAD `part(...)` body.
- * Returns `null` when an active `exportFlatSvg({ thickness })` filter excludes this panel.
+ * Returns `null` when an active `exportFlatSvg({ material })` filter excludes this panel.
  */
 export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
   const {
@@ -138,6 +138,7 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
     cutouts = [],
     svgCutouts = [],
     color,
+    material,
     partId,
     flipForCut = false,
   } = options;
@@ -156,17 +157,19 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
     validateLivingHinge(hinge, thickness);
   }
 
-  // Skip building geometry entirely when an export thickness filter excludes this sheet.
-  if (!matchesThicknessFilter(thickness)) {
+  // Skip building geometry entirely when an export material filter excludes this sheet.
+  if (!matchesMaterialFilter(material)) {
     return null;
   }
 
   // Publish lasercut metadata on the enclosing FluidCAD part() when inside one so
-  // assembly instances carry thickness, partId, and flipForCut natively through instance.properties.
+  // assembly instances carry material, partId, and flipForCut natively through instance.properties.
   const sceneManager = getSceneManager();
   const activePart = sceneManager?.currentScene?.getActivePart?.() ?? null;
   if (activePart) {
-    property('Lasercut Thickness', THICKNESS_PROPERTY, thickness);
+    if (material) {
+      property('Lasercut Material', MATERIAL_PROPERTY, material);
+    }
     if (partId) {
       property('Lasercut Part ID', PART_ID_PROPERTY, partId);
     }

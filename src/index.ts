@@ -1,4 +1,4 @@
-export { lasercutout, lasercutoutSquare, THICKNESS_PROPERTY } from './panel.js';
+export { lasercutout, lasercutoutSquare, MATERIAL_PROPERTY } from './panel.js';
 export { lasercutBend } from './bend.js';
 export { isFlatExport } from './context.js';
 export { lasercutoutBox } from './box.js';

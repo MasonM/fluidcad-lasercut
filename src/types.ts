@@ -136,6 +136,8 @@ export interface LasercutoutFeatures {
   svgCutouts?: readonly SvgCutout[];
   /** Optional CSS color string applied to the panel solid in 3D preview. */
   color?: string;
+  /** Optional material/sheet tag (e.g. `'thin'`, `'acrylic'`) for filtering with `--material`. */
+  material?: string;
   /**
    * Unique panel identifier (`[A-Za-z0-9_-]+`) for artwork registration when packing.
    * Named panels stay unrotated, reserve their bounding rectangle during nesting, and
@@ -194,10 +196,8 @@ export interface ExportFlatSvgOptions {
   strokeWidth?: number;
   /** SVG page margin in mm. Defaults to 5. */
   margin?: number;
-  /** If set, export only panels built with this sheet thickness in mm (tolerance 1e-4 mm). */
-  thickness?: number;
-  /** Parameter overrides applied to the model before rendering (keyed by `param()` label). */
-  params?: Record<string, string | number | boolean>;
+  /** If set, export only panels tagged with this `material` name. */
+  material?: string;
 }
 
 export interface PanelPlacement {
