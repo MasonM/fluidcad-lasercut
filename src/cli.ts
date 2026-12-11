@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { exportFlatSvg, resolveEntry } from './export-svg.js';
 
-const USAGE = `Usage: fluidcad-lasercut [options]
+export const USAGE = `Usage: fluidcad-lasercut [options]
 
 Export a FluidCAD assembly (.assembly.js) or part (.part.js) as a flat 1:1 SVG for laser cutting.
 
@@ -18,12 +19,23 @@ Options:
   -h, --help                Show this help message
 `;
 
-function parseLength(raw: string | undefined, flag: string, allowZero: boolean): number | undefined {
+export interface ParsedCliOptions {
+  help: boolean;
+  workspace?: string;
+  entry?: string;
+  out?: string;
+  spacing?: number;
+  strokeWidth?: number;
+  margin?: number;
+}
+
+export function parseLength(raw: string | undefined, flag: string, allowZero: boolean): number | undefined {
   if (raw === undefined) {
     return undefined;
   }
-  const value = Number(raw);
-  if (!Number.isFinite(value) || (allowZero ? value < 0 : value <= 0)) {
+  const trimmed = raw.trim();
+  const value = Number(trimmed);
+  if (trimmed === '' || !Number.isFinite(value) || (allowZero ? value < 0 : value <= 0)) {
     throw new Error(
       `Invalid ${flag} "${raw}". Expected a number of millimetres${allowZero ? ', 0 or more' : ' greater than 0'}.`,
     );
@@ -31,15 +43,16 @@ function parseLength(raw: string | undefined, flag: string, allowZero: boolean):
   return value;
 }
 
-function modelName(filePath: string): string {
+export function modelName(filePath: string): string {
   const base = basename(filePath)
     .replace(/\.(fluid|assembly|part)\.js$/i, '')
     .replace(/\.js$/i, '');
   return base || 'model';
 }
 
-async function main(): Promise<void> {
+export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
   const { values, positionals } = parseArgs({
+    args: [...argv],
     allowPositionals: true,
     options: {
       workspace: { type: 'string', short: 'w' },
@@ -53,8 +66,7 @@ async function main(): Promise<void> {
   });
 
   if (values.help) {
-    process.stdout.write(USAGE);
-    process.exit(0);
+    return { help: true };
   }
 
   if (positionals.length > 0) {
@@ -63,10 +75,28 @@ async function main(): Promise<void> {
     );
   }
 
-  const workspace = resolve(values.workspace ?? process.cwd());
-  const entryPath = resolveEntry(workspace, values.entry);
-  const outPath = values.out
-    ? resolve(values.out)
+  return {
+    help: false,
+    workspace: values.workspace,
+    entry: values.entry,
+    out: values.out,
+    spacing: parseLength(values.spacing, '--spacing', true),
+    strokeWidth: parseLength(values['stroke-width'], '--stroke-width', false),
+    margin: parseLength(values.margin, '--margin', true),
+  };
+}
+
+export async function runCli(argv: readonly string[]): Promise<void> {
+  const opts = parseCliArgs(argv);
+  if (opts.help) {
+    process.stdout.write(USAGE);
+    return;
+  }
+
+  const workspace = resolve(opts.workspace ?? process.cwd());
+  const entryPath = resolveEntry(workspace, opts.entry);
+  const outPath = opts.out
+    ? resolve(opts.out)
     : resolve(process.cwd(), `${modelName(entryPath)}-flat.svg`);
 
   const outDir = dirname(outPath);
@@ -77,9 +107,9 @@ async function main(): Promise<void> {
   const result = await exportFlatSvg({
     workspace,
     entry: entryPath,
-    spacing: parseLength(values.spacing, '--spacing', true),
-    strokeWidth: parseLength(values['stroke-width'], '--stroke-width', false),
-    margin: parseLength(values.margin, '--margin', true),
+    spacing: opts.spacing,
+    strokeWidth: opts.strokeWidth,
+    margin: opts.margin,
   });
 
   writeFileSync(outPath, result.svg, 'utf8');
@@ -89,8 +119,21 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
-  const message = err instanceof Error ? err.message : String(err);
-  console.error(`Error: ${message}`);
-  process.exit(1);
-});
+function isDirectExecution(): boolean {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+  }
+}
+
+if (isDirectExecution()) {
+  runCli(process.argv.slice(2)).catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`Error: ${message}`);
+    process.exit(1);
+  });
+}
