@@ -1,6 +1,6 @@
 export { lasercutout, lasercutoutSquare } from './panel.js';
 export { lasercutoutBox } from './box.js';
-export { exportFlatSvg, findInitFile } from './export-svg.js';
+export { exportFlatSvg, resolveEntry } from './export-svg.js';
 export type {
   Bounds2D,
   BoxSideCount,

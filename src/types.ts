@@ -115,10 +115,10 @@ export interface LasercutoutBoxOptions {
 }
 
 export interface ExportFlatSvgOptions {
-  /** Path to the FluidCAD entry file (.assembly.js or .part.js). */
-  entry: string;
-  /** Path to the project's init.js file. Auto-discovered from `entry` directory upward if omitted. */
-  initPath?: string;
+  /** Workspace directory containing `init.js` (defaults to `process.cwd()`). */
+  workspace?: string;
+  /** Entry model file (`.assembly.js`, `.part.js`, or `.fluid.js`), resolved relative to `workspace`. Auto-detected if only one exists in `workspace`. */
+  entry?: string;
   /** Gap in document units (mm) between panels in the flat layout. Defaults to 5. */
   spacing?: number;
   /** SVG stroke width in mm. Defaults to 0.25. */

@@ -1,8 +1,10 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { AssemblyExportPose } from 'fluidcad';
 import { FluidCadServer, LocalSceneHost, type SceneRenderedData } from 'fluidcad/server/api';
 import type { ExportFlatSvgOptions, ExportFlatSvgResult, PanelPlacement } from './types.js';
+
+const SCRIPT_SUFFIXES = ['.part.js', '.assembly.js', '.fluid.js'] as const;
 
 interface Bounds3D {
   minX: number;
@@ -13,20 +15,34 @@ interface Bounds3D {
   maxZ: number;
 }
 
-/** Walk upward from `startDir` to locate the project's `init.js`. */
-export function findInitFile(startDir: string): string | null {
-  let dir = resolve(startDir);
-  while (true) {
-    const candidate = resolve(dir, 'init.js');
-    if (existsSync(candidate)) {
-      return candidate;
+/**
+ * Resolve the entry model file within `workspace`: use `override` if provided
+ * (resolved relative to `workspace`), else auto-detect the sole `.part.js`,
+ * `.assembly.js`, or `.fluid.js` file — matching FluidCAD's CLI behavior.
+ */
+export function resolveEntry(workspace: string, override?: string): string {
+  const absWorkspace = resolve(workspace);
+  if (override) {
+    const abs = resolve(absWorkspace, override);
+    if (!existsSync(abs)) {
+      throw new Error(`Entry file not found: ${abs}`);
     }
-    const parent = dirname(dir);
-    if (parent === dir) {
-      return null;
-    }
-    dir = parent;
+    return abs;
   }
+  const candidates = readdirSync(absWorkspace).filter((f) =>
+    SCRIPT_SUFFIXES.some((suffix) => f.endsWith(suffix)),
+  );
+  if (candidates.length === 0) {
+    throw new Error(
+      'No .part.js, .assembly.js or .fluid.js files found in the workspace. Pass --entry to specify one.',
+    );
+  }
+  if (candidates.length > 1) {
+    throw new Error(
+      `Multiple model files found: ${candidates.join(', ')}. Pass --entry to choose one.`,
+    );
+  }
+  return resolve(absWorkspace, candidates[0]);
 }
 
 function assertRenderedOk(server: FluidCadServer, rendered: SceneRenderedData | null): SceneRenderedData {
@@ -144,28 +160,18 @@ function exportRenderedAssemblyFlat(
 }
 
 /**
- * Evaluate a FluidCAD `.assembly.js` or `.part.js` entry file using the project's `init.js`,
+ * Evaluate a FluidCAD `.assembly.js` or `.part.js` entry file in `workspace`,
  * lay every panel instance flat on the XY plane, and export a 1:1 SVG drawing.
  */
-export async function exportFlatSvg(options: ExportFlatSvgOptions): Promise<ExportFlatSvgResult> {
-  const entryPath = resolve(options.entry);
-  if (!existsSync(entryPath)) {
-    throw new Error(`Entry file not found: "${entryPath}".`);
-  }
+export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise<ExportFlatSvgResult> {
+  const workspacePath = resolve(options.workspace ?? process.cwd());
+  const entryPath = resolveEntry(workspacePath, options.entry);
 
   const spacing = options.spacing ?? 5;
   if (!Number.isFinite(spacing) || spacing < 0) {
     throw new Error(`spacing must be a non-negative finite number, got ${spacing}.`);
   }
 
-  const initPath = options.initPath ? resolve(options.initPath) : findInitFile(dirname(entryPath));
-  if (!initPath || !existsSync(initPath)) {
-    throw new Error(
-      `Could not find init.js in "${dirname(entryPath)}" or any parent directory. Pass initPath / --init explicitly.`,
-    );
-  }
-
-  const workspacePath = dirname(initPath);
   const svgOpts = {
     ...(options.strokeWidth !== undefined ? { strokeWidth: options.strokeWidth } : {}),
     ...(options.margin !== undefined ? { margin: options.margin } : {}),

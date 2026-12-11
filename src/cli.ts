@@ -1,48 +1,50 @@
 #!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { exportFlatSvg } from './export-svg.js';
+import { exportFlatSvg, resolveEntry } from './export-svg.js';
 
-const USAGE = `Usage: fluidcad-lasercut <entry> [options]
+const USAGE = `Usage: fluidcad-lasercut [options]
 
 Export a FluidCAD assembly (.assembly.js) or part (.part.js) as a flat 1:1 SVG for laser cutting.
 
 Options:
-  -o, --out <path>          Output SVG path (default: <entry>-flat.svg in the entry's directory)
-  --init <path>             Path to the project's init.js (auto-discovered upward if omitted)
+  -w, --workspace <path>    Workspace directory (defaults to cwd)
+  -e, --entry <file>        Entry model file: .part.js, .assembly.js or .fluid.js (auto-detected if only one exists)
+  -o, --out <path>          Output file (defaults to <entry>-flat.svg in the current directory)
   --spacing <mm>            Gap between flattened panels in mm (default: 5)
-  --stroke-width <mm>       SVG stroke width in mm (default: 0.25)
-  --margin <mm>             SVG page margin in mm (default: 5)
+  --stroke-width <mm>       Stroke width of visible edges in mm (default: 0.25)
+  --margin <mm>             Blank margin around the drawing in mm (default: 5)
   -h, --help                Show this help message
 `;
 
-function parsePositiveOrZero(raw: string | undefined, flag: string, allowZero: boolean): number | undefined {
+function parseLength(raw: string | undefined, flag: string, allowZero: boolean): number | undefined {
   if (raw === undefined) {
     return undefined;
   }
   const value = Number(raw);
   if (!Number.isFinite(value) || (allowZero ? value < 0 : value <= 0)) {
     throw new Error(
-      `Invalid ${flag} value "${raw}". Expected a finite number ${allowZero ? '>= 0' : '> 0'}.`,
+      `Invalid ${flag} "${raw}". Expected a number of millimetres${allowZero ? ', 0 or more' : ' greater than 0'}.`,
     );
   }
   return value;
 }
 
-function defaultOutputPath(entryPath: string): string {
-  const base = basename(entryPath)
-    .replace(/\.(assembly|part|fluid)\.[cm]?js$/i, '')
-    .replace(/\.[cm]?js$/i, '');
-  return resolve(dirname(entryPath), `${base}-flat.svg`);
+function modelName(filePath: string): string {
+  const base = basename(filePath)
+    .replace(/\.(fluid|assembly|part)\.js$/i, '')
+    .replace(/\.js$/i, '');
+  return base || 'model';
 }
 
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      workspace: { type: 'string', short: 'w' },
+      entry: { type: 'string', short: 'e' },
       out: { type: 'string', short: 'o' },
-      init: { type: 'string' },
       spacing: { type: 'string' },
       'stroke-width': { type: 'string' },
       margin: { type: 'string' },
@@ -50,24 +52,34 @@ async function main(): Promise<void> {
     },
   });
 
-  if (values.help || positionals.length === 0) {
+  if (values.help) {
     process.stdout.write(USAGE);
-    process.exit(values.help ? 0 : 1);
+    process.exit(0);
   }
 
-  if (positionals.length > 1) {
-    throw new Error(`Expected a single entry file, got ${positionals.length}.`);
+  if (positionals.length > 0) {
+    throw new Error(
+      `Unexpected positional argument${positionals.length === 1 ? '' : 's'}: ${positionals.join(' ')}. Use --entry <file> (and --workspace <dir>).`,
+    );
   }
 
-  const entryPath = resolve(positionals[0]);
-  const outPath = values.out ? resolve(values.out) : defaultOutputPath(entryPath);
+  const workspace = resolve(values.workspace ?? process.cwd());
+  const entryPath = resolveEntry(workspace, values.entry);
+  const outPath = values.out
+    ? resolve(values.out)
+    : resolve(process.cwd(), `${modelName(entryPath)}-flat.svg`);
+
+  const outDir = dirname(outPath);
+  if (!existsSync(outDir)) {
+    throw new Error(`Output directory does not exist: ${outDir}`);
+  }
 
   const result = await exportFlatSvg({
+    workspace,
     entry: entryPath,
-    initPath: values.init,
-    spacing: parsePositiveOrZero(values.spacing, '--spacing', true),
-    strokeWidth: parsePositiveOrZero(values['stroke-width'], '--stroke-width', false),
-    margin: parsePositiveOrZero(values.margin, '--margin', true),
+    spacing: parseLength(values.spacing, '--spacing', true),
+    strokeWidth: parseLength(values['stroke-width'], '--stroke-width', false),
+    margin: parseLength(values.margin, '--margin', true),
   });
 
   writeFileSync(outPath, result.svg, 'utf8');

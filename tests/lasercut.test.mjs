@@ -8,10 +8,10 @@ import { createParamRegistry, init } from 'fluidcad';
 import { insert } from 'fluidcad/core';
 import {
   exportFlatSvg,
-  findInitFile,
   lasercutout,
   lasercutoutBox,
   lasercutoutSquare,
+  resolveEntry,
 } from '../dist/index.js';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -283,14 +283,25 @@ describe('exportFlatSvg & CLI', () => {
     }
   });
 
-  it('auto-discovers init.js upward from nested directories', () => {
-    const found = findInitFile(resolve(ROOT, 'examples'));
-    assert.equal(found, resolve(ROOT, 'examples', 'init.js'));
+  it('resolves entry explicitly or auto-detects the sole model file in a workspace', () => {
+    const examplesDir = resolve(ROOT, 'examples');
+    assert.equal(
+      resolveEntry(examplesDir, 'stand.assembly.js'),
+      resolve(examplesDir, 'stand.assembly.js'),
+    );
+    // examples/ has 2 model files, so omitting entry prompts to pass --entry
+    assert.throws(() => resolveEntry(examplesDir), /Multiple model files found/);
+
+    const soloWorkspace = resolve(tempDir, 'solo-ws');
+    execFileSync('mkdir', ['-p', soloWorkspace]);
+    writeFileSync(resolve(soloWorkspace, 'only.part.js'), '');
+    assert.equal(resolveEntry(soloWorkspace), resolve(soloWorkspace, 'only.part.js'));
   });
 
   it('exports the example assembly (panels + 6-sided box) as a flat 1:1 SVG', async () => {
     const result = await exportFlatSvg({
-      entry: resolve(ROOT, 'examples', 'stand.assembly.js'),
+      workspace: resolve(ROOT, 'examples'),
+      entry: 'stand.assembly.js',
       spacing: 5,
     });
 
@@ -312,7 +323,8 @@ describe('exportFlatSvg & CLI', () => {
 
   it('exports a multi-part .part.js file with all parts laid out flat', async () => {
     const result = await exportFlatSvg({
-      entry: resolve(ROOT, 'examples', 'panels.part.js'),
+      workspace: resolve(ROOT, 'examples'),
+      entry: 'panels.part.js',
       spacing: 6,
     });
 
@@ -341,8 +353,8 @@ export const plate = part('Plate', () => {
     );
 
     const result = await exportFlatSvg({
+      workspace: resolve(ROOT, 'examples'),
       entry: singlePartPath,
-      initPath: resolve(ROOT, 'examples', 'init.js'),
     });
 
     assert.equal(result.panels.length, 1);
@@ -369,21 +381,24 @@ export const myBox = lasercutoutBox({
     );
 
     const result = await exportFlatSvg({
+      workspace: resolve(ROOT, 'examples'),
       entry: exportedBoxPath,
-      initPath: resolve(ROOT, 'examples', 'init.js'),
     });
 
     assert.equal(result.panels.length, 4);
     assert.ok(result.svg.includes('<svg '));
   });
 
-  it('runs the CLI binary and writes a valid SVG file', () => {
+  it('runs the CLI binary with FluidCAD-style -w/-e/-o flags and writes a valid SVG file', () => {
     const outSvg = resolve(tempDir, 'cli-output.svg');
     execFileSync(
       process.execPath,
       [
         resolve(ROOT, 'dist', 'cli.js'),
-        resolve(ROOT, 'examples', 'stand.assembly.js'),
+        '-w',
+        resolve(ROOT, 'examples'),
+        '-e',
+        'stand.assembly.js',
         '-o',
         outSvg,
         '--spacing',
