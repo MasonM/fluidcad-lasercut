@@ -399,4 +399,4 @@ node scripts/render-readme-images.mjs
 
 ## License
 
-GPL 3.0 (see [LICENSE](LICENSE)).
+MIT (see [LICENSE](LICENSE)).
