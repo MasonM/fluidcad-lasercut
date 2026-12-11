@@ -5,6 +5,12 @@ import {
 } from '@0xdoublesharp/bin-packing-wasm/irregular/nodejs';
 import { solve2d, type RectDemand2D, type TwoDAlgorithm } from '@0xdoublesharp/bin-packing-wasm/two-d/nodejs';
 import type { AssemblyExportPose } from 'fluidcad';
+import {
+  extractSvgContours,
+  parseSvgDocument,
+  readSvgMetadata,
+  writeSvgMetadata,
+} from './svg.js';
 
 export const OFFSET_METADATA_ID = 'lasercut-panel-offsets';
 export const MIN_PACK_SPACING = 1;
@@ -127,254 +133,45 @@ function transformRing(
   }));
 }
 
-/** Sample an SVG elliptical arc (endpoint parameterization) into polyline points. */
-function sampleSvgArc(
-  x1: number,
-  y1: number,
-  rxIn: number,
-  ryIn: number,
-  phiDeg: number,
-  largeArc: number,
-  sweep: number,
-  x2: number,
-  y2: number,
-  segments = 32,
-): PackerPoint2D[] {
-  if (Math.hypot(x2 - x1, y2 - y1) < 1e-9 || rxIn === 0 || ryIn === 0) {
-    return [{ x: x2, y: y2 }];
-  }
-  let rx = Math.abs(rxIn);
-  let ry = Math.abs(ryIn);
-  const phi = (phiDeg * Math.PI) / 180;
-  const cosPhi = Math.cos(phi);
-  const sinPhi = Math.sin(phi);
-
-  const dx2 = (x1 - x2) / 2;
-  const dy2 = (y1 - y2) / 2;
-  const x1p = cosPhi * dx2 + sinPhi * dy2;
-  const y1p = -sinPhi * dx2 + cosPhi * dy2;
-
-  const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
-  if (lambda > 1) {
-    const scale = Math.sqrt(lambda);
-    rx *= scale;
-    ry *= scale;
-  }
-
-  const rx2 = rx * rx;
-  const ry2 = ry * ry;
-  const x1p2 = x1p * x1p;
-  const y1p2 = y1p * y1p;
-  const num = Math.max(0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2);
-  const den = rx2 * y1p2 + ry2 * x1p2;
-  const coef = (largeArc === sweep ? -1 : 1) * (den > 1e-12 ? Math.sqrt(num / den) : 0);
-  const cxp = coef * ((rx * y1p) / ry);
-  const cyp = coef * (-(ry * x1p) / rx);
-
-  const cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
-  const cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
-
-  const angleBetween = (ux: number, uy: number, vx: number, vy: number): number => {
-    const dot = ux * vx + uy * vy;
-    const mag = Math.hypot(ux, uy) * Math.hypot(vx, vy);
-    const clamped = Math.max(-1, Math.min(1, mag > 0 ? dot / mag : 1));
-    const sign = ux * vy - uy * vx < 0 ? -1 : 1;
-    return sign * Math.acos(clamped);
-  };
-
-  const theta1 = angleBetween(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
-  let dTheta = angleBetween(
-    (x1p - cxp) / rx,
-    (y1p - cyp) / ry,
-    (-x1p - cxp) / rx,
-    (-y1p - cyp) / ry,
-  );
-  if (sweep === 0 && dTheta > 0) dTheta -= 2 * Math.PI;
-  if (sweep === 1 && dTheta < 0) dTheta += 2 * Math.PI;
-
-  const steps = Math.max(2, Math.ceil((Math.abs(dTheta) / (Math.PI / 2)) * (segments / 4)));
-  const out: PackerPoint2D[] = [];
-  for (let i = 1; i <= steps; i++) {
-    const t = theta1 + (dTheta * i) / steps;
-    const ct = Math.cos(t);
-    const st = Math.sin(t);
-    out.push({
-      x: cx + cosPhi * rx * ct - sinPhi * ry * st,
-      y: cy + sinPhi * rx * ct + cosPhi * ry * st,
-    });
-  }
-  return out;
-}
-
-function parseSvgPathData(d: string, topY: number): PackerPoint2D[][] {
-  const tokens = d.match(/[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
-  if (!tokens) return [];
-
-  const rings: PackerPoint2D[][] = [];
-  let current: PackerPoint2D[] = [];
-  let cx = 0;
-  let cy = 0;
-  let sx = 0;
-  let sy = 0;
-  let cmd = '';
-  let i = 0;
-
-  const nextNum = (): number => Number(tokens[i++]);
-  const pushSvgPt = (x: number, y: number): void => {
-    current.push({ x, y: topY - y });
-  };
-
-  while (i < tokens.length) {
-    if (/^[A-Za-z]$/.test(tokens[i])) {
-      cmd = tokens[i++];
-    }
-    if (cmd === 'Z' || cmd === 'z') {
-      if (current.length >= 3) {
-        rings.push(current);
-      }
-      current = [];
-      cx = sx;
-      cy = sy;
-      cmd = '';
-      continue;
-    }
-
-    switch (cmd) {
-      case 'M': {
-        if (current.length >= 3) rings.push(current);
-        current = [];
-        cx = nextNum();
-        cy = nextNum();
-        sx = cx;
-        sy = cy;
-        pushSvgPt(cx, cy);
-        cmd = 'L';
-        break;
-      }
-      case 'L': {
-        cx = nextNum();
-        cy = nextNum();
-        pushSvgPt(cx, cy);
-        break;
-      }
-      case 'H': {
-        cx = nextNum();
-        pushSvgPt(cx, cy);
-        break;
-      }
-      case 'V': {
-        cy = nextNum();
-        pushSvgPt(cx, cy);
-        break;
-      }
-      case 'A': {
-        const rx = nextNum();
-        const ry = nextNum();
-        const rot = nextNum();
-        const largeArc = nextNum();
-        const sweep = nextNum();
-        const nx = nextNum();
-        const ny = nextNum();
-        for (const p of sampleSvgArc(cx, cy, rx, ry, rot, largeArc, sweep, nx, ny)) {
-          pushSvgPt(p.x, p.y);
-        }
-        cx = nx;
-        cy = ny;
-        break;
-      }
-      case 'Q': {
-        const x1 = nextNum();
-        const y1 = nextNum();
-        const x2 = nextNum();
-        const y2 = nextNum();
-        const steps = 10;
-        for (let s = 1; s <= steps; s++) {
-          const t = s / steps;
-          const u = 1 - t;
-          pushSvgPt(u * u * cx + 2 * u * t * x1 + t * t * x2, u * u * cy + 2 * u * t * y1 + t * t * y2);
-        }
-        cx = x2;
-        cy = y2;
-        break;
-      }
-      case 'C': {
-        const x1 = nextNum();
-        const y1 = nextNum();
-        const x2 = nextNum();
-        const y2 = nextNum();
-        const x3 = nextNum();
-        const y3 = nextNum();
-        const steps = 12;
-        for (let s = 1; s <= steps; s++) {
-          const t = s / steps;
-          const u = 1 - t;
-          pushSvgPt(
-            u * u * u * cx + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3,
-            u * u * u * cy + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3,
-          );
-        }
-        cx = x3;
-        cy = y3;
-        break;
-      }
-      default:
-        // Unknown or relative command not emitted by FluidCAD SvgWriter — stop consuming this path.
-        i = tokens.length;
-        break;
-    }
-  }
-
-  if (current.length >= 3) {
-    rings.push(current);
-  }
-  return rings;
-}
-
 /**
  * Extract the largest closed exterior polygon from a FluidCAD top-view SVG
  * in model XY coordinates (reversing FluidCAD SvgWriter's `top - y` flip).
  */
 export function extractExteriorPolygon(svg: string, fallbackBounds: Bounds2D): PackerPoint2D[] {
-  const visibleMatch = svg.match(/<g\b[^>]*id="visible"[^>]*>([\s\S]*?)<\/g>/);
-  const content = visibleMatch ? visibleMatch[1] : svg;
+  const fallback = rectRing(
+    fallbackBounds.minX,
+    fallbackBounds.minY,
+    fallbackBounds.maxX,
+    fallbackBounds.maxY,
+  );
+  if (!svg || !svg.includes('<svg')) {
+    return fallback;
+  }
+
+  let root;
+  try {
+    ({ root } = parseSvgDocument(svg));
+  } catch {
+    return fallback;
+  }
+
+  const scope = root.findOne('#visible') ?? root;
   const topY = fallbackBounds.maxY;
-
-  const rings: PackerPoint2D[][] = [];
-
-  for (const m of content.matchAll(/<path\b[^>]*\bd="([^"]+)"/g)) {
-    rings.push(...parseSvgPathData(m[1], topY));
-  }
-
-  for (const m of content.matchAll(
-    /<circle\b[^>]*\bcx="([^"]+)"[^>]*\bcy="([^"]+)"[^>]*\br="([^"]+)"/g,
-  )) {
-    const cx = Number(m[1]);
-    const cy = topY - Number(m[2]);
-    const r = Number(m[3]);
-    if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(r) && r > 0) {
-      const segments = 32;
-      const ring: PackerPoint2D[] = [];
-      for (let i = 0; i < segments; i++) {
-        const a = (2 * Math.PI * i) / segments;
-        ring.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
-      }
-      rings.push(ring);
-    }
-  }
+  const svgRings = extractSvgContours(scope, root);
 
   let best: PackerPoint2D[] | null = null;
   let bestArea = 0;
-  for (const ring of rings) {
-    const clean = ensureCCW(ring);
-    if (clean.length < 3) continue;
-    const area = Math.abs(signedArea(clean));
+  for (const ring of svgRings) {
+    const modelRing = ensureCCW(ring.map((p) => ({ x: p.x, y: topY - p.y })));
+    if (modelRing.length < 3) continue;
+    const area = Math.abs(signedArea(modelRing));
     if (area > bestArea) {
       bestArea = area;
-      best = clean;
+      best = modelRing;
     }
   }
 
-  return best ?? rectRing(fallbackBounds.minX, fallbackBounds.minY, fallbackBounds.maxX, fallbackBounds.maxY);
+  return best ?? fallback;
 }
 
 /** Deterministic shelf-pack fallback over 2D bounding boxes (guarantees a feasible layout). */
@@ -808,25 +605,12 @@ export function placementToPose(
   };
 }
 
-function escapeXmlText(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-function unescapeXmlText(text: string): string {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
-}
-
 export function roundOffset(value: number): number {
   const rounded = Math.round(value * 1e4) / 1e4;
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
-/** Embed `<metadata id="lasercut-panel-offsets">` into an SVG document. */
+/** Embed `<metadata id="lasercut-panel-offsets">` into an SVG document using the SVG DOM. */
 export function injectPanelOffsets(
   svg: string,
   offsets: Record<string, [number, number]>,
@@ -839,22 +623,14 @@ export function injectPanelOffsets(
   for (const k of keys) {
     sorted[k] = [roundOffset(offsets[k][0]), roundOffset(offsets[k][1])];
   }
-  const metadata = `  <metadata id="${OFFSET_METADATA_ID}">${escapeXmlText(JSON.stringify(sorted))}</metadata>`;
-
-  if (svg.includes('</title>')) {
-    return svg.replace('</title>', `</title>\n${metadata}`);
-  }
-  return svg.replace(/(<svg\b[^>]*>)/, `$1\n${metadata}`);
+  return writeSvgMetadata(svg, OFFSET_METADATA_ID, JSON.stringify(sorted));
 }
 
 /** Read panel translation offsets from `<metadata id="lasercut-panel-offsets">` in an SVG document. */
 export function readPanelOffsets(svg: string): Record<string, [number, number]> {
-  const re = new RegExp(
-    `<metadata\\b[^>]*\\bid="${OFFSET_METADATA_ID}"[^>]*>([\\s\\S]*?)<\\/metadata>`,
-  );
-  const match = svg.match(re);
-  if (!match || !match[1].trim()) {
+  const raw = readSvgMetadata(svg, OFFSET_METADATA_ID);
+  if (!raw || !raw.trim()) {
     return {};
   }
-  return JSON.parse(unescapeXmlText(match[1])) as Record<string, [number, number]>;
+  return JSON.parse(raw) as Record<string, [number, number]>;
 }

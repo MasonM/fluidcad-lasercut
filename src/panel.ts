@@ -1,3 +1,4 @@
+import { dirname } from 'node:path';
 import { getSceneManager } from 'fluidcad';
 import { fuse, property, subtract } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
@@ -10,6 +11,7 @@ import {
 } from './geometry.js';
 import { buildFingerJointSolids } from './joints/finger-joint.js';
 import { buildSimpleTab, buildSimpleTabHole } from './joints/simple-tab.js';
+import { applySvgCutout } from './svg-cutout.js';
 import type { Cutout, LasercutoutOptions, LasercutoutSquareOptions, Slit } from './types.js';
 
 /** Small outward overhang so edge slits break cleanly through the panel boundary. */
@@ -73,6 +75,7 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject {
     circlesRemove = [],
     slits = [],
     cutouts = [],
+    svgCutouts = [],
     partId,
     flipForCut = false,
   } = options;
@@ -90,7 +93,8 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject {
 
   // Publish lasercut metadata on the enclosing FluidCAD part() when inside one so
   // assembly instances carry partId and flipForCut natively through instance.properties.
-  const activePart = getSceneManager()?.currentScene?.getActivePart?.() ?? null;
+  const sceneManager = getSceneManager();
+  const activePart = sceneManager?.currentScene?.getActivePart?.() ?? null;
   if (activePart) {
     if (partId) {
       property('Lasercut Part ID', PART_ID_PROPERTY, partId);
@@ -134,6 +138,23 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject {
 
   for (const tool of subtracts) {
     body = subtract(body, tool);
+  }
+
+  if (svgCutouts.length > 0) {
+    const searchDirs: string[] = [];
+    const partFile = (activePart as { sourceLocation?: { filePath?: string } } | null)
+      ?.sourceLocation?.filePath;
+    if (partFile) {
+      searchDirs.push(dirname(partFile));
+    }
+    const rootPath = (sceneManager as { rootPath?: string } | null)?.rootPath;
+    if (rootPath) {
+      searchDirs.push(rootPath);
+    }
+    searchDirs.push(process.cwd());
+    for (const svgCutout of svgCutouts) {
+      body = applySvgCutout(body, svgCutout, thickness, searchDirs);
+    }
   }
 
   return body;

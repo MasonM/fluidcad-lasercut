@@ -186,7 +186,7 @@ describe('packing & SVG metadata (pure)', () => {
       });
       assert.ok(withMeta.includes(`<metadata id="${OFFSET_METADATA_ID}">`));
       // Keys must be serialized in sorted order.
-      assert.ok(withMeta.indexOf('"a_panel"') < withMeta.indexOf('"z_panel"'));
+      assert.ok(withMeta.indexOf('a_panel') < withMeta.indexOf('z_panel'));
       assert.deepEqual(readPanelOffsets(withMeta), {
         a_panel: [5, 10.25],
         z_panel: [12.3457, 0],

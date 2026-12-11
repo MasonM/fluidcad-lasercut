@@ -209,6 +209,7 @@ describe('exportFlatSvg & CLI integration', () => {
       { entry: 'finger-joints.assembly.js', expectedPanels: 4 },
       { entry: 'boxes.assembly.js', expectedPanels: 18 },
       { entry: 'features.assembly.js', expectedPanels: 3 },
+      { entry: 'svg-cutouts.part.js', expectedPanels: 1 },
       { entry: 'box-features.assembly.js', expectedPanels: 6, expectedOffsetKey: 'enclosure_lid' },
       { entry: 'packing.assembly.js', expectedPanels: 5, pack: true, expectedOffsetKey: 'faceplate' },
     ];

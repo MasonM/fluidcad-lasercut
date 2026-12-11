@@ -27,5 +27,7 @@ export type {
   SimpleTab,
   SimpleTabHole,
   Slit,
+  SvgCutout,
+  SvgCutoutOptions,
   TabHoleDirection,
 } from './types.js';

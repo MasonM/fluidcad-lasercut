@@ -1,23 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" version="1.1" width="318" height="480" viewBox="-6 -6 106.01 160.02">
   <rect x="-6" y="-6" width="106.01" height="160.02" fill="#ffffff" rx="1.06"/>
-  <title>Top view</title>
-  <metadata id="lasercut-panel-offsets">{"faceplate":[65,98.02]}</metadata>
+  <title>Top view</title><metadata id="lasercut-panel-offsets">{&quot;faceplate&quot;:[65,98.02]}</metadata>
   <g id="visible" inkscape:groupmode="layer" inkscape:label="Visible" fill="none" stroke="#000000" stroke-width="0.7" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M 0 148.02 L 65 148.02 L 65 98.02 L 20 98.02 L 20 123.02 L 0 123.02 Z"/>
-    <path d="M 67.01 148.02 L 91.01 148.02 L 91.01 124.02 L 67.01 124.02 Z"/>
-    <circle cx="79.01" cy="136.02" r="4"/>
-    <circle cx="10" cy="136.02" r="2.5"/>
-    <circle cx="45" cy="123.02" r="6"/>
-    <path d="M 0 96.01 L 22 96.01 L 22 48.01 L 70 48.01 L 70 26.01 L 0 26.01 Z"/>
-    <path d="M 94.01 96.01 L 94.01 26.01 L 72.01 26.01 L 72.01 74.01 L 24.01 74.01 L 24.01 96.01 Z"/>
-    <circle cx="83.01" cy="85.01" r="3"/>
-    <circle cx="36.01" cy="85.01" r="3"/>
-    <circle cx="11" cy="84.01" r="3"/>
-    <circle cx="83.01" cy="38.01" r="3"/>
-    <circle cx="58" cy="37.01" r="3"/>
-    <circle cx="11" cy="37.01" r="3"/>
-    <path d="M 0 24 L 24 24 L 24 0 L 0 0 Z"/>
-    <circle cx="12" cy="12" r="4"/>
+    <path d="M 0 148.02 L 65 148.02 L 65 98.02 L 20 98.02 L 20 123.02 L 0 123.02 Z"></path>
+    <path d="M 67.01 148.02 L 91.01 148.02 L 91.01 124.02 L 67.01 124.02 Z"></path>
+    <circle cx="79.01" cy="136.02" r="4"></circle>
+    <circle cx="10" cy="136.02" r="2.5"></circle>
+    <circle cx="45" cy="123.02" r="6"></circle>
+    <path d="M 0 96.01 L 22 96.01 L 22 48.01 L 70 48.01 L 70 26.01 L 0 26.01 Z"></path>
+    <path d="M 94.01 96.01 L 94.01 26.01 L 72.01 26.01 L 72.01 74.01 L 24.01 74.01 L 24.01 96.01 Z"></path>
+    <circle cx="83.01" cy="85.01" r="3"></circle>
+    <circle cx="36.01" cy="85.01" r="3"></circle>
+    <circle cx="11" cy="84.01" r="3"></circle>
+    <circle cx="83.01" cy="38.01" r="3"></circle>
+    <circle cx="58" cy="37.01" r="3"></circle>
+    <circle cx="11" cy="37.01" r="3"></circle>
+    <path d="M 0 24 L 24 24 L 24 0 L 0 0 Z"></path>
+    <circle cx="12" cy="12" r="4"></circle>
   </g>
 </svg>

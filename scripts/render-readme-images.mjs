@@ -572,6 +572,13 @@ try {
     elevationDeg: 32,
   });
 
+  await renderPartFileSideBySidePng(server, 'svg-cutouts.part.js', 'svg-cutouts.png', 20, {
+    width: 820,
+    height: 440,
+    azimuthDeg: -26,
+    elevationDeg: 40,
+  });
+
   await renderAssemblyPng(server, 'box-features.assembly.js', 'box-features.png', {
     width: 800,
     height: 500,

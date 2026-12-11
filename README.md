@@ -1,6 +1,6 @@
 # fluidcad-lasercut
 
-A TypeScript package for [FluidCAD](https://github.com/Fluid-CAD/FluidCAD) that builds 3D laser-cut assemblies from 2D panels — supporting simple tabs, finger joints, boxes, circles, slits, and cutouts — and automatically exports flat 1:1 (or tightly packed) SVG cut sheets.
+A TypeScript package for [FluidCAD](https://github.com/Fluid-CAD/FluidCAD) that builds 3D laser-cut assemblies from 2D panels — supporting simple tabs, finger joints, boxes, circles, slits, cutouts, and SVG cutouts — and automatically exports flat 1:1 (or tightly packed) SVG cut sheets.
 
 Heavily inspired by [lasercut.scad](https://github.com/bmsleight/lasercut).
 
@@ -237,6 +237,36 @@ insert(crossSlitBottom).rotate('x', 90).rotate('z', 90).translate(135 - thicknes
 
 ---
 
+## SVG Cutouts (`svgCutouts`)
+
+Import arbitrary 2D vector cutouts from an external `.svg` file (or inline SVG markup) with `svgCutouts`, with optional `x`, `y`, `scale`, `rotation`, and `dpi` — supporting `<path>` (lines, arcs, cubic/quadratic Béziers), `<rect>` (including rounded corners), `<circle>`, `<ellipse>`, `<polygon>`, nested `<g transform>`, physical units (`mm`, `cm`, `in`, `px`), and compound shapes with inner holes. See [examples/svg-cutouts.part.js](examples/svg-cutouts.part.js).
+
+```js
+import { part } from 'fluidcad/core';
+import { lasercutoutSquare } from 'fluidcad-lasercut';
+
+const leafSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="24mm" height="24mm" viewBox="0 0 24 24">
+  <path d="M 12 1 C 21 6 22 18 12 23 C 2 18 3 6 12 1 Z"/>
+</svg>`;
+
+export const decorativePanel = part('Decorative Panel', () => {
+  lasercutoutSquare({
+    thickness: 3.1,
+    x: 110,
+    y: 55,
+    svgCutouts: [
+      { file: './assets/star.svg', x: 10, y: 15.5 },
+      { file: './assets/star.svg', x: 46, y: 20, scale: 0.75, rotation: 18 },
+      { svg: leafSvg, x: 76, y: 15.5 },
+    ],
+  });
+});
+```
+
+![Panel with external star.svg and inline Bézier SVG cutouts](readme/svg-cutouts.png)
+
+---
+
 ## Box with Per-Side Features (`sideOptions`)
 
 Pass `sideOptions` (`bottom`, `top`, `front`, `back`, `left`, `right`) to `lasercutoutBox()` to customize individual box panels with holes, cutouts, slits, `partId`, and `flipForCut`. See [examples/box-features.assembly.js](examples/box-features.assembly.js).
@@ -348,7 +378,7 @@ console.log(readPanelOffsets(svg)); // { faceplate: [dx, dy] }
 
 ## API Reference
 
-- **`lasercutout(options)`** — Extrude a 2D `points` polygon by `thickness` in the XY plane with optional `simpleTabs`, `simpleTabHoles`, `fingerJoints`, `circlesAdd`, `circlesRemove`, `slits`, `cutouts`, `partId`, and `flipForCut`. Returns the resulting FluidCAD `ISceneObject`.
+- **`lasercutout(options)`** — Extrude a 2D `points` polygon by `thickness` in the XY plane with optional `simpleTabs`, `simpleTabHoles`, `fingerJoints`, `circlesAdd`, `circlesRemove`, `slits`, `cutouts`, `svgCutouts`, `partId`, and `flipForCut`. Returns the resulting FluidCAD `ISceneObject`.
 - **`lasercutoutSquare(options)`** — Rectangular convenience wrapper taking `{ thickness, x, y, ... }`.
 - **`lasercutoutBox(options)`** — Returns a FluidCAD `Assembly` for a 3-, 4-, 5-, or 6-sided finger-jointed box with outer dimensions `x × y × z` and optional per-side `sideOptions` (`bottom`, `top`, `front`, `back`, `left`, `right`).
 - **`exportFlatSvg(options)`** — Loads the project's `init.js`, renders an `.assembly.js` or `.part.js` entry file, lays all panel instances flat on XY (optionally packed with `pack: true`), and returns `{ svg, fileName, panels, offsets, warnings }`.

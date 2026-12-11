@@ -1,23 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" version="1.1" width="246" height="810" viewBox="-6 -6 82 270">
   <rect x="-6" y="-6" width="82" height="270" fill="#ffffff" rx="1.00"/>
-  <title>Top view</title>
-  <metadata id="lasercut-panel-offsets">{"faceplate":[65,58]}</metadata>
+  <title>Top view</title><metadata id="lasercut-panel-offsets">{&quot;faceplate&quot;:[65,58]}</metadata>
   <g id="visible" inkscape:groupmode="layer" inkscape:label="Visible" fill="none" stroke="#000000" stroke-width="0.7" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M 0 258 L 70 258 L 70 236 L 22 236 L 22 188 L 0 188 Z"/>
-    <circle cx="11" cy="247" r="3"/>
-    <circle cx="58" cy="247" r="3"/>
-    <circle cx="11" cy="200" r="3"/>
-    <path d="M 0 183 L 70 183 L 70 161 L 22 161 L 22 113 L 0 113 Z"/>
-    <circle cx="11" cy="172" r="3"/>
-    <circle cx="58" cy="172" r="3"/>
-    <circle cx="11" cy="125" r="3"/>
-    <path d="M 0 108 L 65 108 L 65 58 L 20 58 L 20 83 L 0 83 Z"/>
-    <circle cx="10" cy="96" r="2.5"/>
-    <circle cx="45" cy="83" r="6"/>
-    <path d="M 0 53 L 24 53 L 24 29 L 0 29 Z"/>
-    <circle cx="12" cy="41" r="4"/>
-    <path d="M 0 24 L 24 24 L 24 0 L 0 0 Z"/>
-    <circle cx="12" cy="12" r="4"/>
+    <path d="M 0 258 L 70 258 L 70 236 L 22 236 L 22 188 L 0 188 Z"></path>
+    <circle cx="11" cy="247" r="3"></circle>
+    <circle cx="58" cy="247" r="3"></circle>
+    <circle cx="11" cy="200" r="3"></circle>
+    <path d="M 0 183 L 70 183 L 70 161 L 22 161 L 22 113 L 0 113 Z"></path>
+    <circle cx="11" cy="172" r="3"></circle>
+    <circle cx="58" cy="172" r="3"></circle>
+    <circle cx="11" cy="125" r="3"></circle>
+    <path d="M 0 108 L 65 108 L 65 58 L 20 58 L 20 83 L 0 83 Z"></path>
+    <circle cx="10" cy="96" r="2.5"></circle>
+    <circle cx="45" cy="83" r="6"></circle>
+    <path d="M 0 53 L 24 53 L 24 29 L 0 29 Z"></path>
+    <circle cx="12" cy="41" r="4"></circle>
+    <path d="M 0 24 L 24 24 L 24 0 L 0 0 Z"></path>
+    <circle cx="12" cy="12" r="4"></circle>
   </g>
 </svg>

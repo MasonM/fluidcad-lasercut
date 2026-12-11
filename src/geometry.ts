@@ -75,7 +75,11 @@ export function transformPoint2D(
   ];
 }
 
-export function extrudePolygon(points: readonly Point2D[], thickness: number): ISceneObject {
+export function extrudePolygon(
+  points: readonly Point2D[],
+  thickness: number,
+  throughCut = false,
+): ISceneObject {
   const verts = cleanPolygonPoints(points);
   const s = sketch('xy', () => {
     for (let i = 0; i < verts.length; i++) {
@@ -84,7 +88,39 @@ export function extrudePolygon(points: readonly Point2D[], thickness: number): I
       line([a[0], a[1]], [b[0], b[1]]);
     }
   });
+  if (throughCut) {
+    return extrude(thickness * 2, thickness, s).new();
+  }
   return extrude(thickness, s).new();
+}
+
+/**
+ * Cut a 2D polygon (with optional nested hole loops) cleanly through `target` using
+ * FluidCAD's scoped `extrude(...).remove().scope(target)`, preserving inner islands.
+ */
+export function cutPolygonWithHoles(
+  target: ISceneObject,
+  exterior: readonly Point2D[],
+  holes: readonly (readonly Point2D[])[],
+  thickness: number,
+): ISceneObject {
+  const outerVerts = cleanPolygonPoints(exterior);
+  const holeVertsList = holes.map((h) => cleanPolygonPoints(h));
+  const s = sketch('xy', () => {
+    for (let i = 0; i < outerVerts.length; i++) {
+      const a = outerVerts[i];
+      const b = outerVerts[(i + 1) % outerVerts.length];
+      line([a[0], a[1]], [b[0], b[1]]);
+    }
+    for (const holeVerts of holeVertsList) {
+      for (let i = 0; i < holeVerts.length; i++) {
+        const a = holeVerts[i];
+        const b = holeVerts[(i + 1) % holeVerts.length];
+        line([a[0], a[1]], [b[0], b[1]]);
+      }
+    }
+  });
+  return extrude(thickness * 2, thickness, s).remove().scope(target);
 }
 
 /**

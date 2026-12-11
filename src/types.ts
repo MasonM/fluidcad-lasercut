@@ -69,6 +69,26 @@ export interface Cutout {
   rotation?: number;
 }
 
+export interface SvgCutoutOptions {
+  /** Path to an `.svg` file (resolved relative to the calling script, workspace root, or cwd). */
+  file?: string;
+  /** Inline SVG markup string (alternative to `file`). */
+  svg?: string;
+  /** X translation in mm applied after scaling and rotation. Defaults to `0`. */
+  x?: number;
+  /** Y translation in mm applied after scaling and rotation. Defaults to `0`. */
+  y?: number;
+  /** Uniform scale factor applied to the imported SVG. Defaults to `1`. */
+  scale?: number;
+  /** Counter-clockwise Z rotation in degrees. Defaults to `0`. */
+  rotation?: number;
+  /** Pixels-per-inch used when converting `px` SVG dimensions to mm. Defaults to `96`. */
+  dpi?: number;
+}
+
+/** An SVG cutout specified either as a file path string or an options object. */
+export type SvgCutout = string | SvgCutoutOptions;
+
 export interface LasercutoutFeatures {
   simpleTabs?: readonly SimpleTab[];
   simpleTabHoles?: readonly SimpleTabHole[];
@@ -77,6 +97,7 @@ export interface LasercutoutFeatures {
   circlesRemove?: readonly CircleFeature[];
   slits?: readonly Slit[];
   cutouts?: readonly Cutout[];
+  svgCutouts?: readonly SvgCutout[];
   /**
    * Unique panel identifier (`[A-Za-z0-9_-]+`) for artwork registration when packing.
    * Named panels stay unrotated, reserve their bounding rectangle during nesting, and
@@ -104,7 +125,7 @@ export type BoxSideCount = 3 | 4 | 5 | 6;
 
 export type BoxSideFeatures = Pick<
   LasercutoutFeatures,
-  'simpleTabHoles' | 'circlesAdd' | 'circlesRemove' | 'slits' | 'cutouts' | 'partId' | 'flipForCut'
+  'simpleTabHoles' | 'circlesAdd' | 'circlesRemove' | 'slits' | 'cutouts' | 'svgCutouts' | 'partId' | 'flipForCut'
 >;
 
 export interface LasercutoutBoxOptions {
