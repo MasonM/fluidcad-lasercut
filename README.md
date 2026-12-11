@@ -99,6 +99,8 @@ From your FluidCAD project directory (which has the standard `init.js` generated
 
 ```bash
 npx fluidcad-lasercut -e stand.assembly.js -o stand-flat.svg
+# Or nest panels tightly onto a compact sheet:
+npx fluidcad-lasercut -e stand.assembly.js --pack -o stand-packed.svg
 ```
 
 CLI options (matching FluidCAD's CLI conventions):
@@ -106,30 +108,38 @@ CLI options (matching FluidCAD's CLI conventions):
 - `-w, --workspace <path>` — Workspace directory (defaults to cwd)
 - `-e, --entry <file>` — Entry model file: `.part.js`, `.assembly.js`, or `.fluid.js` (auto-detected if only one exists in the workspace)
 - `-o, --out <path>` — Output SVG file path (default: `<entry>-flat.svg` in the current directory)
-- `--spacing <mm>` — Gap between flattened panels in mm (default: `5`)
+- `-p, --pack` — Nest panels tightly onto a compact sheet (rotates unnamed panels and interlocks concave outlines)
+- `--spacing <mm>` — Gap between panels in mm (default: `5`, or `2` with `--pack`; minimum `1` with `--pack`)
 - `--stroke-width <mm>` — Stroke width of visible edges in mm (default: `0.25`)
 - `--margin <mm>` — Blank margin around the drawing in mm (default: `5`)
+
+### Packing, `partId`, and `flipForCut`
+
+- **`partId`** (`[A-Za-z0-9_-]+`, must be unique across instances): marks a panel for artwork registration. When `--pack` is enabled, named panels stay unrotated (`0°`), reserve their full bounding rectangle (preventing other parts from nesting into notches), and record their `[dx, dy]` translation from panel-local (already flipped) SVG coordinates in `<metadata id="lasercut-panel-offsets">` (readable via `readPanelOffsets(svg)`).
+- **`flipForCut`** (`boolean`): reflects the panel in local X before flat layout / packing (useful for face-down cuts or back-side engraving). Both `partId` and `flipForCut` are supported on `lasercutout()`, `lasercutoutSquare()`, and `lasercutoutBox({ sideOptions })`.
 
 Or programmatically in JavaScript/TypeScript:
 
 ```ts
 import { writeFileSync } from 'node:fs';
-import { exportFlatSvg } from 'fluidcad-lasercut';
+import { exportFlatSvg, readPanelOffsets } from 'fluidcad-lasercut';
 
-const { svg, panels } = await exportFlatSvg({
+const { svg, panels, offsets } = await exportFlatSvg({
   workspace: '.',
   entry: 'stand.assembly.js',
-  spacing: 5,
+  pack: true,
+  spacing: 2,
 });
 writeFileSync('./stand-flat.svg', svg, 'utf8');
 ```
 
 ## API Reference
 
-- **`lasercutout(options)`** — Extrude a 2D `points` polygon by `thickness` in the XY plane with optional `simpleTabs`, `simpleTabHoles`, `fingerJoints`, `circlesAdd`, `circlesRemove`, `slits`, and `cutouts`. Returns the resulting FluidCAD `ISceneObject`.
+- **`lasercutout(options)`** — Extrude a 2D `points` polygon by `thickness` in the XY plane with optional `simpleTabs`, `simpleTabHoles`, `fingerJoints`, `circlesAdd`, `circlesRemove`, `slits`, `cutouts`, `partId`, and `flipForCut`. Returns the resulting FluidCAD `ISceneObject`.
 - **`lasercutoutSquare(options)`** — Rectangular convenience wrapper taking `{ thickness, x, y, ... }`.
 - **`lasercutoutBox(options)`** — Returns a FluidCAD `Assembly` for a 3-, 4-, 5-, or 6-sided finger-jointed box with outer dimensions `x × y × z` and optional per-side `sideOptions` (`bottom`, `top`, `front`, `back`, `left`, `right`).
-- **`exportFlatSvg(options)`** — Loads the project's `init.js`, renders an `.assembly.js` or `.part.js` entry file, lays all panel instances flat on XY without overlap, and returns `{ svg, fileName, panels, warnings }`.
+- **`exportFlatSvg(options)`** — Loads the project's `init.js`, renders an `.assembly.js` or `.part.js` entry file, lays all panel instances flat on XY (optionally packed with `pack: true`), and returns `{ svg, fileName, panels, offsets, warnings }`.
+- **`readPanelOffsets(svg)`** — Parses `<metadata id="lasercut-panel-offsets">` from an exported SVG and returns `Record<string, [number, number]>`.
 
 ## Development
 

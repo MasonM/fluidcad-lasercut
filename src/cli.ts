@@ -4,6 +4,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { exportFlatSvg, resolveEntry } from './export-svg.js';
+import { DEFAULT_PACK_SPACING, MIN_PACK_SPACING } from './pack.js';
 
 export const USAGE = `Usage: fluidcad-lasercut [options]
 
@@ -13,7 +14,8 @@ Options:
   -w, --workspace <path>    Workspace directory (defaults to cwd)
   -e, --entry <file>        Entry model file: .part.js, .assembly.js or .fluid.js (auto-detected if only one exists)
   -o, --out <path>          Output file (defaults to <entry>-flat.svg in the current directory)
-  --spacing <mm>            Gap between flattened panels in mm (default: 5)
+  -p, --pack                Nest panels tightly onto a compact sheet (allows rotation for unnamed panels)
+  --spacing <mm>            Gap between panels in mm (default: 5, or ${DEFAULT_PACK_SPACING} with --pack; min ${MIN_PACK_SPACING} with --pack)
   --stroke-width <mm>       Stroke width of visible edges in mm (default: 0.25)
   --margin <mm>             Blank margin around the drawing in mm (default: 5)
   -h, --help                Show this help message
@@ -24,6 +26,7 @@ export interface ParsedCliOptions {
   workspace?: string;
   entry?: string;
   out?: string;
+  pack?: boolean;
   spacing?: number;
   strokeWidth?: number;
   margin?: number;
@@ -58,6 +61,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
       workspace: { type: 'string', short: 'w' },
       entry: { type: 'string', short: 'e' },
       out: { type: 'string', short: 'o' },
+      pack: { type: 'boolean', short: 'p', default: false },
       spacing: { type: 'string' },
       'stroke-width': { type: 'string' },
       margin: { type: 'string' },
@@ -75,12 +79,20 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
     );
   }
 
+  const spacing = parseLength(values.spacing, '--spacing', true);
+  if (values.pack && spacing !== undefined && spacing < MIN_PACK_SPACING) {
+    throw new Error(
+      `Invalid --spacing "${values.spacing}". Pack spacing must be at least ${MIN_PACK_SPACING} mm.`,
+    );
+  }
+
   return {
     help: false,
     workspace: values.workspace,
     entry: values.entry,
     out: values.out,
-    spacing: parseLength(values.spacing, '--spacing', true),
+    pack: values.pack,
+    spacing,
     strokeWidth: parseLength(values['stroke-width'], '--stroke-width', false),
     margin: parseLength(values.margin, '--margin', true),
   };
@@ -107,6 +119,7 @@ export async function runCli(argv: readonly string[]): Promise<void> {
   const result = await exportFlatSvg({
     workspace,
     entry: entryPath,
+    pack: opts.pack,
     spacing: opts.spacing,
     strokeWidth: opts.strokeWidth,
     margin: opts.margin,

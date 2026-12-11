@@ -77,6 +77,14 @@ export interface LasercutoutFeatures {
   circlesRemove?: readonly CircleFeature[];
   slits?: readonly Slit[];
   cutouts?: readonly Cutout[];
+  /**
+   * Unique panel identifier (`[A-Za-z0-9_-]+`) for artwork registration when packing.
+   * Named panels stay unrotated, reserve their bounding rectangle during nesting, and
+   * record their `[dx, dy]` translation in the output SVG's `lasercut-panel-offsets` metadata.
+   */
+  partId?: string;
+  /** Reflect the panel in local X before flat layout / packing (useful for face-down cuts). */
+  flipForCut?: boolean;
 }
 
 export interface LasercutoutOptions extends LasercutoutFeatures {
@@ -96,7 +104,7 @@ export type BoxSideCount = 3 | 4 | 5 | 6;
 
 export type BoxSideFeatures = Pick<
   LasercutoutFeatures,
-  'simpleTabHoles' | 'circlesAdd' | 'circlesRemove' | 'slits' | 'cutouts'
+  'simpleTabHoles' | 'circlesAdd' | 'circlesRemove' | 'slits' | 'cutouts' | 'partId' | 'flipForCut'
 >;
 
 export interface LasercutoutBoxOptions {
@@ -119,7 +127,9 @@ export interface ExportFlatSvgOptions {
   workspace?: string;
   /** Entry model file (`.assembly.js`, `.part.js`, or `.fluid.js`), resolved relative to `workspace`. Auto-detected if only one exists in `workspace`. */
   entry?: string;
-  /** Gap in document units (mm) between panels in the flat layout. Defaults to 5. */
+  /** Pack/nest panels tightly onto a compact sheet (allows rotation for unnamed panels). Defaults to `false`. */
+  pack?: boolean;
+  /** Gap in document units (mm) between panels. Defaults to `2` when `pack` is true (min `1`), or `5` otherwise. */
   spacing?: number;
   /** SVG stroke width in mm. Defaults to 0.25. */
   strokeWidth?: number;
@@ -130,15 +140,20 @@ export interface ExportFlatSvgOptions {
 export interface PanelPlacement {
   name: string;
   instanceId?: string;
+  partId?: string;
   x: number;
   y: number;
   width: number;
   height: number;
+  rotation?: number;
+  flipped?: boolean;
 }
 
 export interface ExportFlatSvgResult {
   svg: string;
   fileName: string;
   panels: PanelPlacement[];
+  /** Translations `[dx, dy]` from panel-local (already flipped) SVG coordinates for named `partId` panels. */
+  offsets?: Record<string, [number, number]>;
   warnings?: string[];
 }

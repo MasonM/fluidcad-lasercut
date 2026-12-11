@@ -2,18 +2,22 @@ import { existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { AssemblyExportPose } from 'fluidcad';
 import { FluidCadServer, LocalSceneHost, type SceneRenderedData } from 'fluidcad/server/api';
+import {
+  DEFAULT_PACK_SPACING,
+  exactPlacedBounds2D,
+  extractExteriorPolygon,
+  injectPanelOffsets,
+  MIN_PACK_SPACING,
+  nestPanels,
+  placementToPose,
+  roundOffset,
+  type Bounds3D,
+  type NestItemInput,
+} from './pack.js';
+import { FLIP_FOR_CUT_PROPERTY, PART_ID_PROPERTY } from './panel.js';
 import type { ExportFlatSvgOptions, ExportFlatSvgResult, PanelPlacement } from './types.js';
 
 const SCRIPT_SUFFIXES = ['.part.js', '.assembly.js', '.fluid.js'] as const;
-
-interface Bounds3D {
-  minX: number;
-  minY: number;
-  minZ: number;
-  maxX: number;
-  maxY: number;
-  maxZ: number;
-}
 
 /**
  * Resolve the entry model file within `workspace`: use `override` if provided
@@ -89,6 +93,7 @@ function measureShapeBounds(server: FluidCadServer, shapeIds: readonly string[])
 function exportRenderedAssemblyFlat(
   server: FluidCadServer,
   spacing: number,
+  pack: boolean,
   svgOpts: { strokeWidth?: number; margin?: number },
 ): ExportFlatSvgResult {
   const instances = server.getRenderedInstances();
@@ -96,51 +101,182 @@ function exportRenderedAssemblyFlat(
     throw new Error('The assembly has no part instances to export.');
   }
 
-  const boundsByPartId = new Map<string, Bounds3D | null>();
+  const partInfoById = new Map<string, { bounds: Bounds3D; shapeIds: string[] } | null>();
+  const seenPartIds = new Set<string>();
+
+  interface SolidEntry {
+    inst: (typeof instances)[number];
+    bounds: Bounds3D;
+    shapeIds: string[];
+    partId?: string;
+    flipForCut: boolean;
+  }
+
+  const solidEntries: SolidEntry[] = [];
   const livePoses: AssemblyExportPose[] = [];
-  const panels: PanelPlacement[] = [];
-  let cursorY = 0;
 
   for (const inst of instances) {
-    let bounds = boundsByPartId.get(inst.partId);
-    if (bounds === undefined) {
+    const rawPartId = inst.properties?.[PART_ID_PROPERTY];
+    const partId = typeof rawPartId === 'string' && rawPartId !== '' ? rawPartId : undefined;
+    if (partId) {
+      if (seenPartIds.has(partId)) {
+        throw new Error(`Duplicate partId "${partId}" found across multiple panel instances.`);
+      }
+      seenPartIds.add(partId);
+    }
+    const flipForCut = inst.properties?.[FLIP_FOR_CUT_PROPERTY] === true;
+
+    let info = partInfoById.get(inst.partId);
+    if (info === undefined) {
       const partProps = server.getPartProperties(inst.partId);
-      bounds = partProps ? measureShapeBounds(server, partProps.shapeIds) : null;
-      boundsByPartId.set(inst.partId, bounds);
+      const bounds = partProps ? measureShapeBounds(server, partProps.shapeIds) : null;
+      info = partProps && bounds ? { bounds, shapeIds: partProps.shapeIds } : null;
+      partInfoById.set(inst.partId, info);
     }
 
-    if (!bounds) {
+    if (!info) {
       livePoses.push({
         instanceId: inst.instanceId,
-        position: { x: 0, y: cursorY, z: 0 },
+        position: { x: 0, y: 0, z: 0 },
         quaternion: { x: 0, y: 0, z: 0, w: 1 },
       });
       continue;
     }
 
-    const width = bounds.maxX - bounds.minX;
-    const height = bounds.maxY - bounds.minY;
+    solidEntries.push({
+      inst,
+      bounds: info.bounds,
+      shapeIds: info.shapeIds,
+      partId,
+      flipForCut,
+    });
+  }
 
-    livePoses.push({
-      instanceId: inst.instanceId,
-      position: {
-        x: -bounds.minX,
-        y: cursorY - bounds.minY,
-        z: -bounds.minZ,
-      },
-      quaternion: { x: 0, y: 0, z: 0, w: 1 },
+  const panels: PanelPlacement[] = [];
+  const rawOffsets: Record<string, [number, number]> = {};
+  const namedTxTy: Array<{ partId: string; bounds: Bounds3D; x: number; y: number }> = [];
+  let sheetTop = -Infinity;
+
+  if (pack && solidEntries.length > 0) {
+    const contourByPartId = new Map<string, ReturnType<typeof extractExteriorPolygon>>();
+    const nestInputs: NestItemInput[] = solidEntries.map((entry) => {
+      let contour: ReturnType<typeof extractExteriorPolygon> = [];
+      if (!entry.partId) {
+        const cached = contourByPartId.get(entry.inst.partId);
+        if (cached) {
+          contour = cached;
+        } else {
+          const partSvgOutcome = server.exportShapes(entry.shapeIds, {
+            format: 'svg',
+            plane: 'top',
+          });
+          if (partSvgOutcome && !('reason' in partSvgOutcome)) {
+            const svgText =
+              typeof partSvgOutcome.data === 'string'
+                ? partSvgOutcome.data
+                : Buffer.from(partSvgOutcome.data).toString('utf8');
+            contour = extractExteriorPolygon(svgText, entry.bounds);
+          } else {
+            contour = extractExteriorPolygon('', entry.bounds);
+          }
+          contourByPartId.set(entry.inst.partId, contour);
+        }
+      }
+      return {
+        bounds: entry.bounds,
+        contour,
+        fixedOrientation: Boolean(entry.partId),
+        flipForCut: entry.flipForCut,
+      };
     });
 
-    panels.push({
-      name: inst.name,
-      instanceId: inst.instanceId,
-      x: 0,
-      y: cursorY,
-      width,
-      height,
-    });
+    const { placements } = nestPanels(nestInputs, spacing);
 
-    cursorY += height + spacing;
+    for (let i = 0; i < solidEntries.length; i++) {
+      const entry = solidEntries[i];
+      const placement = placements[i];
+      livePoses.push(placementToPose(entry.inst.instanceId, placement, entry.bounds, entry.flipForCut));
+
+      const placedBounds = exactPlacedBounds2D(
+        entry.bounds,
+        entry.flipForCut,
+        placement.x,
+        placement.y,
+        placement.rotationDegrees,
+      );
+      if (placedBounds.maxY > sheetTop) {
+        sheetTop = placedBounds.maxY;
+      }
+
+      panels.push({
+        name: entry.inst.name,
+        instanceId: entry.inst.instanceId,
+        ...(entry.partId ? { partId: entry.partId } : {}),
+        x: roundOffset(placedBounds.minX),
+        y: roundOffset(placedBounds.minY),
+        width: roundOffset(placedBounds.maxX - placedBounds.minX),
+        height: roundOffset(placedBounds.maxY - placedBounds.minY),
+        ...(placement.rotationDegrees !== 0 ? { rotation: placement.rotationDegrees } : {}),
+        ...(entry.flipForCut ? { flipped: true } : {}),
+      });
+
+      if (entry.partId) {
+        namedTxTy.push({
+          partId: entry.partId,
+          bounds: entry.bounds,
+          x: placement.x,
+          y: placement.y,
+        });
+      }
+    }
+  } else {
+    let cursorY = 0;
+    for (const entry of solidEntries) {
+      const width = entry.bounds.maxX - entry.bounds.minX;
+      const height = entry.bounds.maxY - entry.bounds.minY;
+      const tx = entry.flipForCut ? entry.bounds.maxX : -entry.bounds.minX;
+      const ty = cursorY - entry.bounds.minY;
+
+      livePoses.push(
+        placementToPose(entry.inst.instanceId, { x: tx, y: ty, rotationDegrees: 0 }, entry.bounds, entry.flipForCut),
+      );
+
+      const placedBounds = exactPlacedBounds2D(entry.bounds, entry.flipForCut, tx, ty, 0);
+      if (placedBounds.maxY > sheetTop) {
+        sheetTop = placedBounds.maxY;
+      }
+
+      panels.push({
+        name: entry.inst.name,
+        instanceId: entry.inst.instanceId,
+        ...(entry.partId ? { partId: entry.partId } : {}),
+        x: 0,
+        y: roundOffset(cursorY),
+        width: roundOffset(width),
+        height: roundOffset(height),
+        ...(entry.flipForCut ? { flipped: true } : {}),
+      });
+
+      if (entry.partId) {
+        namedTxTy.push({
+          partId: entry.partId,
+          bounds: entry.bounds,
+          x: tx,
+          y: ty,
+        });
+      }
+
+      cursorY += height + spacing;
+    }
+  }
+
+  for (const named of namedTxTy.sort((a, b) => a.partId.localeCompare(b.partId))) {
+    // FluidCAD SvgWriter writes (x, top - y). Translating from a standalone panel
+    // (top = bounds.maxY) to the sheet (top = sheetTop) adds (tx, sheetTop - (bounds.maxY + ty)).
+    rawOffsets[named.partId] = [
+      roundOffset(named.x),
+      roundOffset(sheetTop - (named.bounds.maxY + named.y)),
+    ];
   }
 
   const outcome = server.exportAssembly(
@@ -151,10 +287,16 @@ function exportRenderedAssemblyFlat(
     throw new Error(`FluidCAD SVG export failed: ${outcome?.reason ?? 'no assembly rendered'}`);
   }
 
+  const rawSvg =
+    typeof outcome.data === 'string' ? outcome.data : Buffer.from(outcome.data).toString('utf8');
+  const hasOffsets = Object.keys(rawOffsets).length > 0;
+  const svg = hasOffsets ? injectPanelOffsets(rawSvg, rawOffsets) : rawSvg;
+
   return {
-    svg: typeof outcome.data === 'string' ? outcome.data : Buffer.from(outcome.data).toString('utf8'),
+    svg,
     fileName: outcome.fileName,
     panels,
+    ...(hasOffsets ? { offsets: rawOffsets } : {}),
     ...(outcome.warnings ? { warnings: outcome.warnings } : {}),
   };
 }
@@ -167,8 +309,13 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
   const workspacePath = resolve(options.workspace ?? process.cwd());
   const entryPath = resolveEntry(workspacePath, options.entry);
 
-  const spacing = options.spacing ?? 5;
-  if (!Number.isFinite(spacing) || spacing < 0) {
+  const pack = options.pack ?? false;
+  const spacing = options.spacing ?? (pack ? DEFAULT_PACK_SPACING : 5);
+  if (pack) {
+    if (!Number.isFinite(spacing) || spacing < MIN_PACK_SPACING) {
+      throw new Error(`Pack spacing must be at least ${MIN_PACK_SPACING} mm, got ${spacing}.`);
+    }
+  } else if (!Number.isFinite(spacing) || spacing < 0) {
     throw new Error(`spacing must be a non-negative finite number, got ${spacing}.`);
   }
 
@@ -194,15 +341,19 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
     }
 
     if (rendered.sceneKind === 'assembly') {
-      return exportRenderedAssemblyFlat(server, spacing, svgOpts);
+      return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts);
     }
 
-    // For a .part.js file exporting multiple part() definitions, render them through an in-memory
-    // assembly so they are laid out flat without overlapping at the origin.
+    // For a .part.js file exporting multiple part() definitions (or a single part with pack,
+    // partId, or flipForCut), render through an in-memory assembly so instances can be laid out,
+    // packed, flipped, and tagged with lasercut-panel-offsets consistently.
     const partRows = rendered.result.filter(
       (row: { type?: string; parentId?: string | null }) => row?.type === 'part' && !row.parentId,
     );
-    if (partRows.length > 1) {
+    const hasLasercutMetadata = (rendered.properties ?? []).some(
+      (p) => p.name === PART_ID_PROPERTY || p.name === FLIP_FOR_CUT_PROPERTY,
+    );
+    if (partRows.length > 1 || (partRows.length === 1 && (pack || hasLasercutMetadata))) {
       const virtualAsmPath = resolve(dirname(entryPath), '__fluidcad_lasercut_flat__.assembly.js');
       const virtualCode = [
         `import { insert } from 'fluidcad/core';`,
@@ -218,7 +369,15 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
       if (server.getCurrentFileName()) {
         sessionsToDestroy.add(server.getCurrentFileName());
       }
-      return exportRenderedAssemblyFlat(server, spacing, svgOpts);
+      if (server.getRenderedInstances().length > 0) {
+        return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts);
+      }
+      if (hasLasercutMetadata) {
+        throw new Error(
+          'Export your part() definition (e.g. `export const panel = part(...)`) to use partId or flipForCut in a .part.js file.',
+        );
+      }
+      assertRenderedOk(server, await server.processFile(entryPath, true));
     }
 
     const exported = server.exportShapes('all', { format: 'svg', plane: 'top', svg: svgOpts });

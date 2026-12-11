@@ -1,4 +1,5 @@
-import { fuse, subtract } from 'fluidcad/core';
+import { getSceneManager } from 'fluidcad';
+import { fuse, property, subtract } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
 import {
   boundsOfPoints,
@@ -13,6 +14,10 @@ import type { Cutout, LasercutoutOptions, LasercutoutSquareOptions, Slit } from 
 
 /** Small outward overhang so edge slits break cleanly through the panel boundary. */
 const SLIT_EDGE_OVERHANG = 0.01;
+
+export const PART_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+export const PART_ID_PROPERTY = 'lasercutPartId';
+export const FLIP_FOR_CUT_PROPERTY = 'lasercutFlipForCut';
 
 function buildSlit(slit: Slit, panelThickness: number): ISceneObject {
   const width = slit.thickness ?? panelThickness;
@@ -68,10 +73,31 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject {
     circlesRemove = [],
     slits = [],
     cutouts = [],
+    partId,
+    flipForCut = false,
   } = options;
 
   if (thickness <= 0) {
     throw new Error(`lasercutout thickness must be positive, got ${thickness}.`);
+  }
+  if (partId !== undefined && partId !== '') {
+    if (!PART_ID_PATTERN.test(partId)) {
+      throw new Error(
+        `Invalid partId "${partId}"; use only letters, digits, underscores, and hyphens.`,
+      );
+    }
+  }
+
+  // Publish lasercut metadata on the enclosing FluidCAD part() when inside one so
+  // assembly instances carry partId and flipForCut natively through instance.properties.
+  const activePart = getSceneManager()?.currentScene?.getActivePart?.() ?? null;
+  if (activePart) {
+    if (partId) {
+      property('Lasercut Part ID', PART_ID_PROPERTY, partId);
+    }
+    if (flipForCut) {
+      property('Lasercut Flip For Cut', FLIP_FOR_CUT_PROPERTY, true);
+    }
   }
 
   let body = extrudePolygon(points, thickness);

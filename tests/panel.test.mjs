@@ -212,6 +212,25 @@ describe('lasercutout & lasercutoutSquare', () => {
         () => lasercutoutSquare({ thickness: 3, x: 40, y: 30, cutouts: [{ x: 5, y: 5, width: 0, height: 5 }] }),
         /cutout dimensions/i,
       );
+      for (const badId of ['top plate', 'panel.1', 'a/b', 'id:1']) {
+        assert.throws(
+          () => lasercutoutSquare({ thickness: 3, x: 40, y: 30, partId: badId }),
+          /Invalid partId/,
+        );
+      }
+    });
+
+    it('accepts valid partId identifiers and flipForCut flags', () => {
+      lasercutoutSquare({
+        thickness: t,
+        x: 30,
+        y: 20,
+        partId: 'Top_Plate-01',
+        flipForCut: true,
+      });
+      render();
+      assertValidScene(undefined, 1);
+      assertClose(singleSolidProps().volumeMm3, 30 * 20 * t, 1);
     });
   });
 });

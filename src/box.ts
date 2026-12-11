@@ -259,6 +259,8 @@ export function lasercutoutBox(
         circlesRemove: extra.circlesRemove,
         slits: extra.slits,
         cutouts: extra.cutouts,
+        partId: extra.partId,
+        flipForCut: extra.flipForCut,
       });
     });
     return { spec, def };

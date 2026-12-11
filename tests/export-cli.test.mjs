@@ -66,6 +66,7 @@ describe('CLI parsing (pure)', () => {
           workspace: './examples',
           entry: 'stand.assembly.js',
           out: 'out.svg',
+          pack: false,
           spacing: 3.5,
           strokeWidth: 0.1,
           margin: 0,
@@ -78,12 +79,26 @@ describe('CLI parsing (pure)', () => {
       assert.deepEqual(parseCliArgs(['-h']), { help: true });
     });
 
-    it('defaults all optional flags to undefined when omitted', () => {
+    it('parses -p / --pack and enforces minimum pack spacing of 1 mm', () => {
+      assert.equal(parseCliArgs(['-p']).pack, true);
+      assert.equal(parseCliArgs(['--pack', '--spacing', '1']).spacing, 1);
+      assert.throws(
+        () => parseCliArgs(['--pack', '--spacing', '0.5']),
+        /Pack spacing must be at least 1 mm/,
+      );
+      assert.throws(
+        () => parseCliArgs(['-p', '--spacing', '0']),
+        /Pack spacing must be at least 1 mm/,
+      );
+    });
+
+    it('defaults all optional flags to undefined (and pack to false) when omitted', () => {
       assert.deepEqual(parseCliArgs([]), {
         help: false,
         workspace: undefined,
         entry: undefined,
         out: undefined,
+        pack: false,
         spacing: undefined,
         strokeWidth: undefined,
         margin: undefined,
