@@ -48,7 +48,7 @@ describe('lasercutoutBox', () => {
       assertClose(bounds.max[1] - bounds.min[1], y, 0.1, `sides=${sides} Y`);
       assertClose(bounds.max[2] - bounds.min[2], z, 0.1, `sides=${sides} Z`);
 
-      const interference = currentEngine().interfere(scene);
+      const interference = currentEngine().interfere(scene, { tolerance: 0.01 });
       assert.equal(interference.kind, 'report');
       assert.equal(
         interference.report.clashes.length,
@@ -76,7 +76,7 @@ describe('lasercutoutBox', () => {
 
       const scene = render();
       assertValidScene(scene, 6);
-      const interference = currentEngine().interfere(scene);
+      const interference = currentEngine().interfere(scene, { tolerance: 0.01 });
       assert.equal(interference.kind, 'report');
       assert.equal(interference.report.clashes.length, 0);
     });

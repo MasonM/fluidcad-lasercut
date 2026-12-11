@@ -198,6 +198,16 @@ export interface ExportFlatSvgOptions {
   margin?: number;
   /** If set, export only panels tagged with this `material` name. */
   material?: string;
+  /**
+   * Check 3D assembly panels for geometric overlap before exporting and fail if any pair clashes.
+   * Defaults to `true`. Only applies to `.assembly.js` scenes.
+   */
+  checkInterference?: boolean;
+  /**
+   * Minimum shared volume in document units cubed (mm³) treated as a fatal overlap when
+   * `checkInterference` is enabled. Defaults to `0.01`.
+   */
+  interferenceTolerance?: number;
 }
 
 export interface PanelPlacement {

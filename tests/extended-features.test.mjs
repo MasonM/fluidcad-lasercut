@@ -101,10 +101,128 @@ describe('material filtering, unbent export & readSvgSubpaths', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('parses -m/--material CLI flag', () => {
-    const parsed = parseCliArgs(['-e', 'model.assembly.js', '--pack', '-m', 'thin']);
+  it('parses -m/--material and interference check CLI flags', () => {
+    const parsed = parseCliArgs([
+      '-e', 'model.assembly.js',
+      '--pack',
+      '-m', 'thin',
+      '--interference-tolerance', '0.05',
+      '--no-interference-check',
+    ]);
     assert.equal(parsed.material, 'thin');
     assert.equal(parsed.pack, true);
+    assert.equal(parsed.interferenceTolerance, 0.05);
+    assert.equal(parsed.checkInterference, false);
+  });
+
+  it('treats overlapping assembly panels as a fatal error and respects configurable tolerance', async () => {
+    const asmPath = resolve(tempDir, 'clashing.assembly.js');
+    writeFileSync(
+      asmPath,
+      `
+import { assembly, insert, part } from 'fluidcad/core';
+import { lasercutoutSquare } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
+
+export const panelA = part('Panel A', () => {
+  lasercutoutSquare({ thickness: 3, material: 'thin', x: 20, y: 10 });
+});
+
+export const panelB = part('Panel B', () => {
+  lasercutoutSquare({ thickness: 3, material: 'thick', x: 20, y: 10 });
+});
+
+export const main = assembly('Main', () => {
+  insert(panelA).name('Panel A').grounded();
+  // Overlap by 0.5 mm in X -> 0.5 * 10 * 3 = 15 mm³
+  insert(panelB).translate(19.5, 0, 0).name('Panel B').grounded();
+});
+`,
+    );
+
+    // Fails by default (tolerance 0.01 mm³)
+    await assert.rejects(
+      exportFlatSvg({
+        workspace: resolve(ROOT, 'examples'),
+        entry: asmPath,
+      }),
+      /overlapping geometry[\s\S]*Panel A <-> Panel B/i,
+    );
+
+    // Fails even when exporting a single material (cross-material clash detected)
+    await assert.rejects(
+      exportFlatSvg({
+        workspace: resolve(ROOT, 'examples'),
+        entry: asmPath,
+        material: 'thin',
+      }),
+      /overlapping geometry[\s\S]*Panel A <-> Panel B/i,
+    );
+
+    // Passes when tolerance exceeds the 15 mm³ overlap
+    const relaxed = await exportFlatSvg({
+      workspace: resolve(ROOT, 'examples'),
+      entry: asmPath,
+      interferenceTolerance: 20,
+    });
+    assert.equal(relaxed.panels.length, 2);
+
+    // Passes when interference checking is disabled
+    const skipped = await exportFlatSvg({
+      workspace: resolve(ROOT, 'examples'),
+      entry: asmPath,
+      checkInterference: false,
+    });
+    assert.equal(skipped.panels.length, 2);
+
+    // Rejects negative tolerance
+    await assert.rejects(
+      exportFlatSvg({
+        workspace: resolve(ROOT, 'examples'),
+        entry: asmPath,
+        interferenceTolerance: -0.1,
+      }),
+      /interferenceTolerance/i,
+    );
+  });
+
+  it('checks lasercutBend panels in their bent 3D shape so unbent flat strips do not false-positive', async () => {
+    const asmPath = resolve(tempDir, 'bent-clear.assembly.js');
+    writeFileSync(
+      asmPath,
+      `
+import { assembly, insert, part } from 'fluidcad/core';
+import { lasercutBend, lasercutoutSquare } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
+
+export const bentStrip = part('Bent Strip', () => {
+  const t = 3;
+  const body = lasercutoutSquare({
+    thickness: t,
+    x: 60,
+    y: 20,
+    livingHinges: [{ x: 25, y: 0, width: 9, height: 20, pitch: 1.5, bridge: 4, slotWidth: 0.4 }],
+  });
+  // Negative angle bends +X upward toward +Z, clearing the block at x=50..65, z=0..3
+  lasercutBend(body, { thickness: t, x: 25, width: 9, angle: -90, steps: 8 });
+});
+
+export const blocker = part('Blocker', () => {
+  lasercutoutSquare({ thickness: 3, x: 15, y: 20 });
+});
+
+export const main = assembly('Main', () => {
+  insert(bentStrip).name('Bent Strip').grounded();
+  // Occupies where the unbent flat strip would have been, but clear of the 90°-bent strip
+  insert(blocker).translate(50, 0, 0).name('Blocker').grounded();
+});
+`,
+    );
+
+    const res = await exportFlatSvg({
+      workspace: resolve(ROOT, 'examples'),
+      entry: asmPath,
+      pack: true,
+    });
+    assert.equal(res.panels.length, 2);
   });
 
   it('exports only matching material, unbends lasercutBend, and extracts subpaths', async () => {

@@ -2,9 +2,6 @@ import type { ISceneObject } from 'fluidcad/core';
 import { directionToAngle, extrudeOrientedRect } from '../geometry.js';
 import type { SimpleTab, SimpleTabHole } from '../types.js';
 
-/** Small inward overlap so additive tabs fuse cleanly with panel edges without grazing-edge gaps. */
-const TAB_OVERLAP = 0.01;
-
 export function buildSimpleTab(tab: SimpleTab, thickness: number): ISceneObject {
   const [width, depth, height] = tab.dimensions ?? [thickness, thickness, thickness];
   const angle = directionToAngle(tab.direction);
@@ -13,9 +10,9 @@ export function buildSimpleTab(tab: SimpleTab, thickness: number): ISceneObject 
     tab.y,
     angle,
     -width / 2,
-    -TAB_OVERLAP,
+    0,
     width,
-    depth + TAB_OVERLAP,
+    depth,
     height,
     false,
   );

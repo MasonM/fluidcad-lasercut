@@ -3,7 +3,7 @@ import { existsSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { exportFlatSvg, resolveEntry } from './export-svg.js';
+import { DEFAULT_INTERFERENCE_TOLERANCE, exportFlatSvg, resolveEntry } from './export-svg.js';
 import { DEFAULT_PACK_SPACING, MIN_PACK_SPACING } from './pack.js';
 
 export const USAGE = `Usage: fluidcad-lasercut [options]
@@ -17,9 +17,11 @@ Options:
   -p, --pack                Nest panels tightly onto a compact sheet (allows rotation for unnamed panels)
   -m, --material <name>     Export only panels tagged with this material name
   --spacing <mm>            Gap between panels in mm (default: 5, or ${DEFAULT_PACK_SPACING} with --pack; min ${MIN_PACK_SPACING} with --pack)
-  --stroke-width <mm>       Stroke width of visible edges in mm (default: 0.25)
-  --margin <mm>             Blank margin around the drawing in mm (default: 5)
-  -h, --help                Show this help message
+  --stroke-width <mm>               Stroke width of visible edges in mm (default: 0.25)
+  --margin <mm>                     Blank margin around the drawing in mm (default: 5)
+  --interference-tolerance <mm3>    Minimum overlap volume in mm³ treated as a clash (default: ${DEFAULT_INTERFERENCE_TOLERANCE})
+  --no-interference-check           Skip the 3D assembly interference check before exporting
+  -h, --help                        Show this help message
 `;
 
 export interface ParsedCliOptions {
@@ -32,6 +34,8 @@ export interface ParsedCliOptions {
   spacing?: number;
   strokeWidth?: number;
   margin?: number;
+  checkInterference?: boolean;
+  interferenceTolerance?: number;
 }
 
 export function parseLength(raw: string | undefined, flag: string, allowZero: boolean): number | undefined {
@@ -68,6 +72,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
       spacing: { type: 'string' },
       'stroke-width': { type: 'string' },
       margin: { type: 'string' },
+      'interference-tolerance': { type: 'string' },
+      'no-interference-check': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -90,6 +96,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
   }
 
   const material = values.material?.trim() || undefined;
+  const interferenceTolerance = parseLength(
+    values['interference-tolerance'],
+    '--interference-tolerance',
+    true,
+  );
 
   return {
     help: false,
@@ -101,6 +112,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
     spacing,
     strokeWidth: parseLength(values['stroke-width'], '--stroke-width', false),
     margin: parseLength(values.margin, '--margin', true),
+    ...(values['no-interference-check'] ? { checkInterference: false } : {}),
+    ...(interferenceTolerance !== undefined ? { interferenceTolerance } : {}),
   };
 }
 
@@ -130,6 +143,8 @@ export async function runCli(argv: readonly string[]): Promise<void> {
     spacing: opts.spacing,
     strokeWidth: opts.strokeWidth,
     margin: opts.margin,
+    checkInterference: opts.checkInterference,
+    interferenceTolerance: opts.interferenceTolerance,
   });
 
   writeFileSync(outPath, result.svg, 'utf8');

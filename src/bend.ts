@@ -1,7 +1,7 @@
 import { common, extrude, fuse, rotate, sketch, translate } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
-import { isFlatExport } from './context.js';
+import { markBendEncountered, shouldUnbendForFlat } from './context.js';
 import type { LasercutBendOptions } from './types.js';
 
 function makeSlab(xMin: number, xMax: number, extent: number): ISceneObject {
@@ -37,7 +37,11 @@ export function lasercutBend(
     throw new Error(`Bend steps must be a positive integer, got ${steps}.`);
   }
 
-  if (!body || angle === 0 || isFlatExport()) {
+  if (!body || angle === 0) {
+    return body;
+  }
+  markBendEncountered();
+  if (shouldUnbendForFlat()) {
     return body;
   }
 

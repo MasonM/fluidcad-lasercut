@@ -132,7 +132,7 @@ export const wallPanel = part('Wall Panel', () => {
     x,
     y: 50,
     fingerJoints: [
-      { direction: 'down', startWithTab: false, fingers: 4 },
+      { direction: 'down', startWithTab: true, fingers: 4 },
     ],
   });
 });
@@ -345,6 +345,8 @@ CLI options (matching FluidCAD's CLI conventions):
 - `--spacing <mm>` — Gap between panels in mm (default: `5`, or `2` with `--pack`; minimum `1` with `--pack`)
 - `--stroke-width <mm>` — Stroke width of visible edges in mm (default: `0.25`)
 - `--margin <mm>` — Blank margin around the drawing in mm (default: `5`)
+- `--interference-tolerance <mm3>` — Minimum overlap volume in mm³ treated as a fatal assembly clash (default: `0.01`)
+- `--no-interference-check` — Skip the 3D assembly interference check before exporting
 
 ---
 
@@ -383,7 +385,7 @@ console.log(readPanelOffsets(svg)); // { faceplate: [dx, dy] }
 - **`lasercutoutSquare(options)`** — Rectangular convenience wrapper taking `{ thickness, x, y, ... }`.
 - **`lasercutBend(body, options)`** — Faceted 3D preview bend about local Y for a living-hinge panel; automatically stays flat during `exportFlatSvg()`.
 - **`lasercutoutBox(options)`** — Returns a FluidCAD `Assembly` for a 3-, 4-, 5-, or 6-sided finger-jointed box with outer dimensions `x × y × z` and optional per-side `sideOptions` (`bottom`, `top`, `front`, `back`, `left`, `right`).
-- **`exportFlatSvg(options)`** — Loads the project's `init.js`, renders an `.assembly.js` or `.part.js` entry file (with optional `material` filter), lays all panel instances flat on XY (optionally packed with `pack: true`), and returns `{ svg, fileName, panels, offsets, warnings }`.
+- **`exportFlatSvg(options)`** — Loads the project's `init.js`, renders an `.assembly.js` or `.part.js` entry file (with optional `material` filter), verifies that 3D assembly panels do not overlap above `interferenceTolerance` (default `0.01` mm³; disable with `checkInterference: false`), lays all panel instances flat on XY (optionally packed with `pack: true`), and returns `{ svg, fileName, panels, offsets, warnings }`.
 - **`readPanelOffsets(svg)`** — Parses `<metadata id="lasercut-panel-offsets">` from an exported SVG and returns `Record<string, [number, number]>` mapping each `partId` from panel-local SVG coordinates `(±x, -y)` to the packed sheet.
 - **`readSvgSubpaths(svg, options?)`** — Extracts all closed 2D contours from an exported SVG (sampling circles, ellipses, arcs, and Béziers).
 

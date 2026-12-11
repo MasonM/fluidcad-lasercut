@@ -24,7 +24,7 @@ export const wallPanel = part('Wall Panel', () => {
     x,
     y: wallHeight,
     fingerJoints: [
-      { direction: 'down', startWithTab: false, fingers: 4 },
+      { direction: 'down', startWithTab: true, fingers: 4 },
     ],
   });
 });

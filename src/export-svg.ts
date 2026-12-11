@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { AssemblyExportPose } from 'fluidcad';
 import { FluidCadServer, LocalSceneHost, type SceneRenderedData } from 'fluidcad/server/api';
-import { withFlatExportContext } from './context.js';
+import { wasBendEncountered, withFlatExportContext } from './context.js';
 import {
   DEFAULT_PACK_SPACING,
   exactPlacedBounds2D,
@@ -19,6 +19,9 @@ import { FLIP_FOR_CUT_PROPERTY, PART_ID_PROPERTY } from './panel.js';
 import type { ExportFlatSvgOptions, ExportFlatSvgResult, PanelPlacement } from './types.js';
 
 const SCRIPT_SUFFIXES = ['.part.js', '.assembly.js', '.fluid.js'] as const;
+
+/** Default minimum overlap volume in mm³ treated as a fatal assembly clash during export. */
+export const DEFAULT_INTERFERENCE_TOLERANCE = 0.01;
 
 /**
  * Resolve the entry model file within `workspace`: use `override` if provided
@@ -63,6 +66,47 @@ function assertRenderedOk(server: FluidCadServer, rendered: SceneRenderedData | 
     throw new Error(`FluidCAD model failed to build:\n  - ${lines.join('\n  - ')}`);
   }
   return rendered;
+}
+
+function assertNoInterference(server: FluidCadServer, tolerance: number): void {
+  const outcome = server.interfere({ tolerance });
+  if (outcome.kind === 'refused') {
+    throw new Error(`Assembly interference check failed: ${outcome.reason}`);
+  }
+
+  const { report } = outcome;
+  if (report.clashes.length === 0 && report.failed.length === 0) {
+    return;
+  }
+
+  const nameByInstanceId = new Map(
+    server.getRenderedInstances().map((inst) => [inst.instanceId, inst.name]),
+  );
+  const labelFor = (body: { instanceId?: string; part: string | null; sceneObjectName: string }) =>
+    (body.instanceId ? nameByInstanceId.get(body.instanceId) : undefined) ??
+    body.part ??
+    body.sceneObjectName;
+
+  const lines: string[] = [];
+  for (const clash of report.clashes) {
+    lines.push(
+      `  - ${labelFor(clash.a)} <-> ${labelFor(clash.b)} (${clash.volume.toFixed(4)} ${report.unit}³)`,
+    );
+  }
+  for (const fail of report.failed) {
+    lines.push(`  - ${labelFor(fail.a)} <-> ${labelFor(fail.b)} (check failed: ${fail.message})`);
+  }
+
+  const parts: string[] = [];
+  if (report.clashes.length > 0) {
+    parts.push(`${report.clashes.length} clash${report.clashes.length === 1 ? '' : 'es'}`);
+  }
+  if (report.failed.length > 0) {
+    parts.push(`${report.failed.length} failed check${report.failed.length === 1 ? '' : 's'}`);
+  }
+  throw new Error(
+    `Assembly has overlapping geometry (${parts.join(', ')}, tolerance ${report.tolerance} ${report.unit}³):\n${lines.join('\n')}`,
+  );
 }
 
 function measureShapeBounds(server: FluidCadServer, shapeIds: readonly string[]): Bounds3D | null {
@@ -329,37 +373,100 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
     throw new Error(`spacing must be a non-negative finite number, got ${spacing}.`);
   }
 
+  const checkInterference = options.checkInterference ?? true;
+  const interferenceTolerance = options.interferenceTolerance ?? DEFAULT_INTERFERENCE_TOLERANCE;
+  if (!Number.isFinite(interferenceTolerance) || interferenceTolerance < 0) {
+    throw new Error(
+      `interferenceTolerance must be a non-negative finite number, got ${interferenceTolerance}.`,
+    );
+  }
+
   const svgOpts = {
     ...(options.strokeWidth !== undefined ? { strokeWidth: options.strokeWidth } : {}),
     ...(options.margin !== undefined ? { margin: options.margin } : {}),
   };
 
-  return withFlatExportContext(
-    { flatExport: true, materialFilter: options.material },
-    async () => {
-      const host = new LocalSceneHost(undefined, { linkEngine: false });
-      const server = new FluidCadServer(host);
-      const sessionsToDestroy = new Set<string>();
+  const host = new LocalSceneHost(undefined, { linkEngine: false });
+  const server = new FluidCadServer(host);
+  const sessionsToDestroy = new Set<string>();
 
-      try {
-        await server.init(workspacePath);
-        const missing = server.describeMissingEngine();
-        if (missing) {
-          throw new Error(missing);
-        }
+  try {
+    await server.init(workspacePath);
+    const missing = server.describeMissingEngine();
+    if (missing) {
+      throw new Error(missing);
+    }
 
-        const rendered = assertRenderedOk(server, await server.processFile(entryPath, true));
-        if (server.getCurrentFileName()) {
-          sessionsToDestroy.add(server.getCurrentFileName());
-        }
+    const renderEntry = async (ctx: {
+      flatExport: boolean;
+      unbend: boolean;
+      materialFilter?: string;
+    }) => {
+      let bendEncountered = false;
+      const rendered = await withFlatExportContext(ctx, async () => {
+        const result = assertRenderedOk(server, await server.processFile(entryPath, true));
+        bendEncountered = wasBendEncountered();
+        return result;
+      });
+      if (server.getCurrentFileName()) {
+        sessionsToDestroy.add(server.getCurrentFileName());
+      }
+      return { rendered, bendEncountered };
+    };
 
-        if (rendered.sceneKind === 'assembly') {
-          return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts, options.material);
-        }
+    // When filtering by material with interference checking enabled, check the full bent 3D
+    // laser-cut assembly first so cross-material joints are verified and we fail fast before packing.
+    let interferenceChecked = !checkInterference;
+    if (checkInterference && options.material !== undefined) {
+      const { rendered: fullRendered } = await renderEntry({
+        flatExport: true,
+        unbend: false,
+      });
+      if (fullRendered.sceneKind === 'assembly') {
+        assertNoInterference(server, interferenceTolerance);
+      }
+      interferenceChecked = true;
+    }
 
-        // For a .part.js file exporting multiple part() definitions (or a single part with pack,
-        // partId, or flipForCut), render through an in-memory assembly so instances can be laid out,
-        // packed, flipped, and tagged with lasercut-panel-offsets consistently.
+    const { rendered, bendEncountered } = await renderEntry({
+      flatExport: true,
+      unbend: true,
+      materialFilter: options.material,
+    });
+
+    if (rendered.sceneKind === 'assembly') {
+      if (!interferenceChecked && !bendEncountered) {
+        assertNoInterference(server, interferenceTolerance);
+        interferenceChecked = true;
+      }
+
+      const flatResult = exportRenderedAssemblyFlat(
+        server,
+        spacing,
+        pack,
+        svgOpts,
+        options.material,
+      );
+
+      // If the assembly contains lasercutBend() panels, verify interference against the bent 3D
+      // geometry so unbent flat strips do not produce false-positive collisions.
+      if (!interferenceChecked) {
+        await renderEntry({
+          flatExport: true,
+          unbend: false,
+        });
+        assertNoInterference(server, interferenceTolerance);
+      }
+
+      return flatResult;
+    }
+
+    // For a .part.js file exporting multiple part() definitions (or a single part with pack,
+    // partId, or flipForCut), render through an in-memory assembly so instances can be laid out,
+    // packed, flipped, and tagged with lasercut-panel-offsets consistently.
+    return await withFlatExportContext(
+      { flatExport: true, unbend: true, materialFilter: options.material },
+      async () => {
         const partRows = rendered.result.filter(
           (row: { type?: string; parentId?: string | null }) => row?.type === 'part' && !row.parentId,
         );
@@ -427,13 +534,13 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
           panels,
           ...(exported.warnings ? { warnings: exported.warnings } : {}),
         };
-      } finally {
-        for (const session of sessionsToDestroy) {
-          server.destroySession(session);
-        }
-        server.closeCurrentFile();
-        await host.server?.close();
-      }
-    },
-  );
+      },
+    );
+  } finally {
+    for (const session of sessionsToDestroy) {
+      server.destroySession(session);
+    }
+    server.closeCurrentFile();
+    await host.server?.close();
+  }
 }
