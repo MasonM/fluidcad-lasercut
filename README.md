@@ -1,6 +1,6 @@
 # fluidcad-lasercut
 
-A TypeScript package for [FluidCAD](https://github.com/Fluid-CAD/FluidCAD) that builds laser-cut panels (simple tabs, finger joints, boxes, circles, slits, and cutouts) and exports 3D assemblies into flat 1:1 SVG cut sheets.
+A TypeScript package for [FluidCAD](https://github.com/Fluid-CAD/FluidCAD) that builds 3D laser-cut assemblies from 2D panels — supporting simple tabs, finger joints, boxes, circles, slits, and cutouts — and automatically exports flat 1:1 (or tightly packed) SVG cut sheets.
 
 Heavily inspired by [lasercut.scad](https://github.com/bmsleight/lasercut).
 
@@ -14,86 +14,288 @@ npm install fluidcad fluidcad-lasercut
 
 ## Idiomatic Workflow
 
-1. Define each flat panel in a `.part.js` file using `part()` and `lasercutout()` / `lasercutoutSquare()`. Panels are modeled flat on the XY plane (extruded along `+Z` by `thickness`).
+1. Define each flat panel in a `.part.js` file using FluidCAD's `part()` with `lasercutout()` or `lasercutoutSquare()`. Panels are modeled flat on the XY plane (extruded along `+Z` by `thickness`).
 2. Assemble panels in 3D inside a `.assembly.js` file using standard FluidCAD `insert()`, `.rotate()`, `.translate()`, `mate()`, and `lasercutoutBox()`.
-3. Export a flat 1:1 SVG cut sheet with the CLI — no modifications to `init.js` or special 2D/3D flags needed.
+3. Export a flat or packed 1:1 SVG cut sheet with `npx fluidcad-lasercut` — no modifications to `init.js` or special 2D/3D flags needed.
 
-### Defining Panels (`panels.part.js`)
+---
+
+## Basic Shapes
+
+Use `lasercutoutSquare()` for rectangular panels and `lasercutout()` for arbitrary 2D polygon outlines (`points`). See [examples/basic-shapes.part.js](examples/basic-shapes.part.js).
 
 ```js
 import { part } from 'fluidcad/core';
 import { lasercutout, lasercutoutSquare } from 'fluidcad-lasercut';
 
 const thickness = 3.1;
+const x = 50;
+const y = 100;
 
-export const base = part('Base', () => {
-  lasercutoutSquare({
-    thickness,
-    x: 80,
-    y: 50,
-    simpleTabs: [
-      { direction: 'up', x: 40, y: 50 },
-      { direction: 'down', x: 40, y: 0 },
-    ],
-    fingerJoints: [
-      { direction: 'left', startWithTab: true, fingers: 3 },
-      { direction: 'right', startWithTab: false, fingers: 3 },
-    ],
-    circlesAdd: [{ radius: 6, x: 80, y: 25 }],
-    circlesRemove: [{ radius: 4, x: 20, y: 25 }],
-    slits: [{ direction: 'down', x: 60, y: 0, length: 12 }],
-    cutouts: [{ x: 30, y: 15, width: 15, height: 10, rotation: 15 }],
-  });
+export const rectangle = part('Rectangle', () => {
+  lasercutoutSquare({ thickness, x, y });
 });
 
-export const wall = part('Wall', () => {
-  lasercutoutSquare({
-    thickness,
-    x: 80,
-    y: 40,
-    simpleTabHoles: [
-      { direction: 'mid', x: 40 - thickness / 2, y: 10 },
-    ],
-  });
-});
-
-export const customShape = part('L-Bracket', () => {
+export const lBracket = part('L-Bracket', () => {
   lasercutout({
     thickness,
-    points: [[0, 0], [50, 0], [50, 100], [25, 100], [25, 50], [0, 50]],
+    points: [
+      [0, 0],
+      [x, 0],
+      [x, y],
+      [x / 2, y],
+      [x / 2, y / 2],
+      [0, y / 2],
+    ],
   });
 });
 ```
 
-### Assembling in 3D & Finger-Jointed Boxes (`stand.assembly.js`)
+![Basic rectangle and custom L-bracket panels](readme/basic-shapes.png)
+
+---
+
+## Simple Tabs & Tab Holes
+
+Add protruding tabs along panel edges with `simpleTabs` (`direction`: `'up' | 'down' | 'left' | 'right'` or an angle in degrees) and matching interior slots (`direction: 'mid'`) or edge notches with `simpleTabHoles`. See [examples/simple-tabs.assembly.js](examples/simple-tabs.assembly.js).
+
+```js
+import { insert, part } from 'fluidcad/core';
+import { lasercutoutSquare } from 'fluidcad-lasercut';
+
+const thickness = 3.1;
+const x = 50;
+const y = 80;
+
+export const tabPanel = part('Tab Panel', () => {
+  lasercutoutSquare({
+    thickness,
+    x,
+    y,
+    simpleTabs: [
+      { direction: 'up', x: x / 2, y },
+      { direction: 'down', x: x / 2, y: 0 },
+    ],
+  });
+});
+
+export const slotPanel = part('Slot Panel', () => {
+  lasercutoutSquare({
+    thickness,
+    x,
+    y: 55,
+    simpleTabHoles: [
+      { direction: 'mid', x: x / 2 - thickness / 2, y: 15 },
+    ],
+  });
+});
+
+// Exploded (left) and joined (right)
+insert(tabPanel).grounded();
+insert(slotPanel).rotate('x', 90).translate(0, y + 18, -15).grounded();
+
+insert(tabPanel).translate(x + 25, 0, 0).grounded();
+insert(slotPanel).rotate('x', 90).translate(x + 25, y + thickness, -15).grounded();
+```
+
+![Simple tabs and matching mid tab hole — exploded and assembled](readme/simple-tabs.png)
+
+---
+
+## Finger Joints
+
+Add interlocking edge fingers with `fingerJoints`. Pair `startWithTab: true` on one edge with `startWithTab: false` on the mating edge so the two panels lock flush. See [examples/finger-joints.assembly.js](examples/finger-joints.assembly.js).
+
+```js
+import { insert, part } from 'fluidcad/core';
+import { lasercutoutSquare } from 'fluidcad-lasercut';
+
+const thickness = 3.1;
+const x = 60;
+const y = 80;
+
+export const basePanel = part('Base Panel', () => {
+  lasercutoutSquare({
+    thickness,
+    x,
+    y,
+    fingerJoints: [
+      { direction: 'up', startWithTab: true, fingers: 4 },
+      { direction: 'down', startWithTab: true, fingers: 4 },
+    ],
+  });
+});
+
+export const wallPanel = part('Wall Panel', () => {
+  lasercutoutSquare({
+    thickness,
+    x,
+    y: 50,
+    fingerJoints: [
+      { direction: 'down', startWithTab: false, fingers: 4 },
+    ],
+  });
+});
+
+// Exploded (left) and interlocked (right)
+insert(basePanel).grounded();
+insert(wallPanel).rotate('x', 90).translate(0, y + thickness + 14, thickness + 10).grounded();
+
+insert(basePanel).translate(x + 25, 0, 0).grounded();
+insert(wallPanel).rotate('x', 90).translate(x + 25, y + thickness, thickness).grounded();
+```
+
+![Finger joints — exploded and interlocked flush](readme/finger-joints.png)
+
+---
+
+## Boxes (3, 4, 5, or 6 Sides)
+
+`lasercutoutBox()` creates a finger-jointed box as a FluidCAD `Assembly` with 3, 4, 5, or 6 sides, automatically aligning finger joints and corner tabs to produce exact outer dimensions `x × y × z`. See [examples/boxes.assembly.js](examples/boxes.assembly.js).
 
 ```js
 import { insert } from 'fluidcad/core';
 import { lasercutoutBox } from 'fluidcad-lasercut';
-import { base, wall } from './panels.part.js';
 
-insert(base).grounded();
-insert(wall).rotate('x', 90).translate(0, 50, 0).grounded();
+const thickness = 3.1;
 
-const box = lasercutoutBox({
+for (const [index, sides] of [3, 4, 5, 6].entries()) {
+  const box = lasercutoutBox({
+    name: `${sides}-Sided Box`,
+    thickness,
+    x: 50,
+    y: 50,
+    z: 65,
+    sides,
+    numFingers: 3,
+  });
+  insert(box).translate(index * 72, 0, 0).grounded();
+}
+```
+
+![3-, 4-, 5-, and 6-sided finger-jointed boxes](readme/boxes.png)
+
+---
+
+## Circles, Cutouts & Slits
+
+Panels also support additive bosses (`circlesAdd`), circular holes and edge notches (`circlesRemove`), axis-aligned or rotated rectangular windows (`cutouts`), and edge `slits` for cross-lap joints. See [examples/features.assembly.js](examples/features.assembly.js).
+
+```js
+import { insert, part } from 'fluidcad/core';
+import { lasercutoutSquare } from 'fluidcad-lasercut';
+
+const thickness = 3.1;
+
+export const featurePlate = part('Feature Plate', () => {
+  lasercutoutSquare({
+    thickness,
+    x: 75,
+    y: 55,
+    circlesAdd: [
+      { radius: 8, x: 0, y: 27.5 },
+      { radius: 8, x: 75, y: 27.5 },
+    ],
+    circlesRemove: [
+      { radius: 3, x: 0, y: 27.5 },
+      { radius: 3, x: 75, y: 27.5 },
+      { radius: 6, x: 18, y: 38 },
+      { radius: 7, x: 37.5, y: 55 }, // semicircular edge notch
+    ],
+    cutouts: [
+      { x: 12, y: 10, width: 24, height: 14 },
+      { x: 52, y: 14, width: 16, height: 10, rotation: 30 },
+    ],
+  });
+});
+
+// Interlocking 3D cross-lap joint using matching half-height slits
+export const crossSlitTop = part('Cross Panel A', () => {
+  lasercutoutSquare({
+    thickness,
+    x: 60,
+    y: 45,
+    slits: [{ direction: 'up', x: 30, y: 45, length: 22.5 }],
+  });
+});
+
+export const crossSlitBottom = part('Cross Panel B', () => {
+  lasercutoutSquare({
+    thickness,
+    x: 60,
+    y: 45,
+    slits: [{ direction: 'down', x: 30, y: 0, length: 22.5 }],
+  });
+});
+
+insert(featurePlate).grounded();
+insert(crossSlitTop).rotate('x', 90).translate(105, 30 + thickness / 2, 0).grounded();
+insert(crossSlitBottom).rotate('x', 90).rotate('z', 90).translate(135 - thickness / 2, 0, 0).grounded();
+```
+
+![Circles, cutouts, and cross-lap slit joint](readme/features.png)
+
+---
+
+## Box with Per-Side Features (`sideOptions`)
+
+Pass `sideOptions` (`bottom`, `top`, `front`, `back`, `left`, `right`) to `lasercutoutBox()` to customize individual box panels with holes, cutouts, slits, `partId`, and `flipForCut`. See [examples/box-features.assembly.js](examples/box-features.assembly.js).
+
+```js
+import { insert } from 'fluidcad/core';
+import { lasercutoutBox } from 'fluidcad-lasercut';
+
+const enclosure = lasercutoutBox({
   name: 'Enclosure',
   thickness: 3.1,
   x: 100,
-  y: 80,
-  z: 50,
-  sides: 6, // 3, 4, 5, or 6
-  numFingers: 4,
+  y: 70,
+  z: 55,
+  sides: 6,
+  numFingers: 3,
   sideOptions: {
     top: {
-      circlesRemove: [{ radius: 15, x: 47, y: 37 }],
+      partId: 'enclosure_lid',
+      flipForCut: true,
+      circlesRemove: [
+        { radius: 14, x: 47, y: 32 },
+        { radius: 2.5, x: 10, y: 10 },
+        { radius: 2.5, x: 84, y: 10 },
+        { radius: 2.5, x: 10, y: 54 },
+        { radius: 2.5, x: 84, y: 54 },
+      ],
+    },
+    front: {
+      cutouts: [{ x: 14, y: 14, width: 42, height: 22 }],
+      circlesRemove: [
+        { radius: 4, x: 70, y: 25 },
+        { radius: 4, x: 82, y: 25 },
+      ],
+    },
+    left: {
+      cutouts: [
+        { x: 12, y: 12, width: 4, height: 40 },
+        { x: 22, y: 12, width: 4, height: 40 },
+        { x: 32, y: 12, width: 4, height: 40 },
+      ],
     },
   },
 });
 
-insert(box).translate(0, 0, 60).grounded();
+insert(enclosure).grounded();
 ```
 
-### Exporting Flat SVG
+![6-sided enclosure box with per-side holes, display cutout, and vent slots](readme/box-features.png)
+
+---
+
+## Complex Assembly & Flat SVG Export
+
+Combine standalone panels (`panels.part.js`) and a finger-jointed `lasercutoutBox()` in one assembly — see [examples/panels.part.js](examples/panels.part.js) and [examples/stand.assembly.js](examples/stand.assembly.js).
+
+| 3D Assembly (`examples/stand.assembly.js`) | Packed 1:1 SVG (`--pack`) |
+| :---: | :---: |
+| ![3D stand assembly](readme/stand-3d.png) | ![Packed 1:1 SVG cut sheet of the stand assembly](readme/stand-packed.svg) |
 
 From your FluidCAD project directory (which has the standard `init.js` generated by `npx fluidcad init`):
 
@@ -113,12 +315,22 @@ CLI options (matching FluidCAD's CLI conventions):
 - `--stroke-width <mm>` — Stroke width of visible edges in mm (default: `0.25`)
 - `--margin <mm>` — Blank margin around the drawing in mm (default: `5`)
 
-### Packing, `partId`, and `flipForCut`
+---
 
-- **`partId`** (`[A-Za-z0-9_-]+`, must be unique across instances): marks a panel for artwork registration. When `--pack` is enabled, named panels stay unrotated (`0°`), reserve their full bounding rectangle (preventing other parts from nesting into notches), and record their `[dx, dy]` translation from panel-local (already flipped) SVG coordinates in `<metadata id="lasercut-panel-offsets">` (readable via `readPanelOffsets(svg)`).
-- **`flipForCut`** (`boolean`): reflects the panel in local X before flat layout / packing (useful for face-down cuts or back-side engraving). Both `partId` and `flipForCut` are supported on `lasercutout()`, `lasercutoutSquare()`, and `lasercutoutBox({ sideOptions })`.
+## Packing, `partId`, and `flipForCut`
 
-Or programmatically in JavaScript/TypeScript:
+With `--pack` (or `pack: true`), unnamed panels are rotated and nested — including interlocking concave polygons such as L-brackets — while holes stay attached to their parent part and FluidCAD's exact `<circle>` / arc geometry is preserved.
+
+- **`partId`** (`[A-Za-z0-9_-]+`, must be unique across instances): marks a panel for artwork registration. Named panels stay unrotated (`0°`), reserve their full bounding rectangle (so other parts do not nest into notches), and record their exact `[dx, dy]` translation from panel-local (already flipped) SVG coordinates in `<metadata id="lasercut-panel-offsets">` (readable via `readPanelOffsets(svg)`).
+- **`flipForCut`** (`boolean`): reflects the panel in local X before flat layout / packing (useful for face-down cuts or back-side engraving).
+
+In [examples/packing.assembly.js](examples/packing.assembly.js), two concave L-brackets interlock when packed while the named `faceplate` (`partId: 'faceplate'`, `flipForCut: true`) stays unrotated with its top-left notch reserved:
+
+| Stacked (default) | Packed (`--pack --spacing 2`) |
+| :---: | :---: |
+| ![Stacked SVG layout](readme/packing-stacked.svg) | ![Packed SVG layout with interlocking L-brackets and reserved faceplate](readme/packing-nested.svg) |
+
+Programmatic usage in JavaScript/TypeScript:
 
 ```ts
 import { writeFileSync } from 'node:fs';
@@ -126,11 +338,12 @@ import { exportFlatSvg, readPanelOffsets } from 'fluidcad-lasercut';
 
 const { svg, panels, offsets } = await exportFlatSvg({
   workspace: '.',
-  entry: 'stand.assembly.js',
+  entry: 'packing.assembly.js',
   pack: true,
   spacing: 2,
 });
-writeFileSync('./stand-flat.svg', svg, 'utf8');
+writeFileSync('./packing-packed.svg', svg, 'utf8');
+console.log(readPanelOffsets(svg)); // { faceplate: [dx, dy] }
 ```
 
 ## API Reference
@@ -150,6 +363,8 @@ npm install
 npm run typecheck
 npm run build
 npm test
+# Regenerate README images from ./examples/:
+node scripts/render-readme-images.mjs
 ```
 
 ## License

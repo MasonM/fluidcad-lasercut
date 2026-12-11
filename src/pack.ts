@@ -632,10 +632,34 @@ export function nestPanels(items: readonly NestItemInput[], spacing = DEFAULT_PA
 
   if (hasIrregularUnnamed) {
     const boxes = workingContours.map(boundsOfRing);
+    const polyArea = workingContours.reduce((acc, ring) => acc + Math.abs(signedArea(ring)), 0);
+    const minReqW = Math.max(
+      ...boxes.map((b, i) =>
+        items[i].fixedOrientation
+          ? b.maxX - b.minX
+          : Math.min(b.maxX - b.minX, b.maxY - b.minY),
+      ),
+    );
+    const minReqH = Math.max(
+      ...boxes.map((b, i) =>
+        items[i].fixedOrientation
+          ? b.maxY - b.minY
+          : Math.min(b.maxX - b.minX, b.maxY - b.minY),
+      ),
+    );
     const sumW = boxes.reduce((acc, b) => acc + (b.maxX - b.minX) + gap, 0);
     const sumH = boxes.reduce((acc, b) => acc + (b.maxY - b.minY) + gap, 0);
-    const binW = Math.max(best.sheetBounds.maxX * 1.5, sumW + gap);
-    const binH = Math.max(best.sheetBounds.maxY * 1.5, sumH + gap);
+
+    // Try several tight bin sizes derived from true polygon area (with generous headroom) so
+    // solveIrregular's bin-corner candidates stay close together instead of sprawling.
+    const targetArea = Math.max(polyArea * 1.45, bestArea * 0.98);
+    const targetSide = Math.sqrt(targetArea);
+    const candidateBins: Array<[number, number]> = [
+      [Math.max(minReqW + gap, targetSide * 0.8), Math.max(minReqH + gap, targetSide * 1.28)],
+      [Math.max(minReqW + gap, targetSide * 1.02), Math.max(minReqH + gap, targetSide * 1.02)],
+      [Math.max(minReqW + gap, targetSide * 1.28), Math.max(minReqH + gap, targetSide * 0.8)],
+      [Math.max(best.sheetBounds.maxX * 1.15, sumW + gap), Math.max(best.sheetBounds.maxY * 1.15, sumH + gap)],
+    ];
 
     const demands: IrregularDemand[] = workingContours.map((vertices, idx) => ({
       name: String(idx),
@@ -647,66 +671,71 @@ export function nestPanels(items: readonly NestItemInput[], spacing = DEFAULT_PA
       can_mirror: false,
     }));
 
-    try {
-      const solution = solveIrregular(
-        {
-          bins: [
-            {
-              name: 'sheet',
-              shape: {
-                components: [{ exterior: { kind: 'polygon', vertices: rectRing(0, 0, binW, binH) } }],
+    for (const [binW, binH] of candidateBins) {
+      try {
+        const solution = solveIrregular(
+          {
+            bins: [
+              {
+                name: 'sheet',
+                shape: {
+                  components: [
+                    { exterior: { kind: 'polygon', vertices: rectRing(0, 0, binW, binH) } },
+                  ],
+                },
+                quantity: 1,
               },
-              quantity: 1,
-            },
-          ],
-          demands,
-        },
-        {
-          objective: 'open_dimension_xy',
-          item_spacing: gap,
-          rotation_step_degrees: 90,
-        },
-      );
+            ],
+            demands,
+          },
+          {
+            objective: 'open_dimension_xy',
+            item_spacing: gap,
+            rotation_step_degrees: 90,
+          },
+        );
 
-      if (solution.feasible && solution.layouts.length === 1) {
-        const placed = solution.layouts[0].placements;
-        if (placed.length === items.length) {
-          const byIndex = new Array<NestedPlacement>(items.length);
-          let valid = true;
-          for (const p of placed) {
-            const idx = p.demand_index;
-            if (idx < 0 || idx >= items.length || byIndex[idx] !== undefined) {
-              valid = false;
-              break;
+        if (solution.feasible && solution.layouts.length === 1) {
+          const placed = solution.layouts[0].placements;
+          if (placed.length === items.length) {
+            const byIndex = new Array<NestedPlacement>(items.length);
+            let valid = true;
+            for (const p of placed) {
+              const idx = p.demand_index;
+              if (idx < 0 || idx >= items.length || byIndex[idx] !== undefined) {
+                valid = false;
+                break;
+              }
+              const rot = items[idx].fixedOrientation ? 0 : p.rotation_degrees;
+              if (
+                items[idx].fixedOrientation &&
+                Math.abs(((p.rotation_degrees % 360) + 360) % 360) > 1e-6
+              ) {
+                valid = false;
+                break;
+              }
+              const transformed = transformRing(workingContours[idx], p.x, p.y, rot);
+              byIndex[idx] = {
+                x: p.x,
+                y: p.y,
+                rotationDegrees: rot,
+                placedBounds: boundsOfRing(transformed),
+              };
             }
-            const rot = items[idx].fixedOrientation ? 0 : p.rotation_degrees;
-            if (
-              items[idx].fixedOrientation &&
-              Math.abs(((p.rotation_degrees % 360) + 360) % 360) > 1e-6
-            ) {
-              valid = false;
-              break;
-            }
-            const transformed = transformRing(workingContours[idx], p.x, p.y, rot);
-            byIndex[idx] = {
-              x: p.x,
-              y: p.y,
-              rotationDegrees: rot,
-              placedBounds: boundsOfRing(transformed),
-            };
-          }
 
-          if (valid) {
-            const candidate = normalizePlacements(byIndex);
-            const candidateArea = sheetAreaScore(candidate, spacing);
-            if (candidateArea < bestArea) {
-              best = candidate;
+            if (valid) {
+              const candidate = normalizePlacements(byIndex);
+              const candidateArea = sheetAreaScore(candidate, spacing);
+              if (candidateArea < bestArea) {
+                best = candidate;
+                bestArea = candidateArea;
+              }
             }
           }
         }
+      } catch {
+        // Ignore individual bin failures; keep the best valid layout found so far.
       }
-    } catch {
-      // Keep the guaranteed-valid rectangular/shelf layout if the solver refuses a geometry.
     }
   }
 

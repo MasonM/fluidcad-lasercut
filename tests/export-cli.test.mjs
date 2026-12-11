@@ -202,6 +202,31 @@ describe('exportFlatSvg & CLI integration', () => {
     assert.ok(result.panels[1].y >= result.panels[0].y + result.panels[0].height + 5.9);
   });
 
+  it('exports all README example models cleanly', async () => {
+    const cases = [
+      { entry: 'basic-shapes.part.js', expectedPanels: 2 },
+      { entry: 'simple-tabs.assembly.js', expectedPanels: 4 },
+      { entry: 'finger-joints.assembly.js', expectedPanels: 4 },
+      { entry: 'boxes.assembly.js', expectedPanels: 18 },
+      { entry: 'features.assembly.js', expectedPanels: 3 },
+      { entry: 'box-features.assembly.js', expectedPanels: 6, expectedOffsetKey: 'enclosure_lid' },
+      { entry: 'packing.assembly.js', expectedPanels: 5, pack: true, expectedOffsetKey: 'faceplate' },
+    ];
+
+    for (const c of cases) {
+      const result = await exportFlatSvg({
+        workspace: resolve(ROOT, 'examples'),
+        entry: c.entry,
+        pack: c.pack ?? false,
+      });
+      assert.equal(result.panels.length, c.expectedPanels, `${c.entry} panel count`);
+      assert.ok(result.svg.includes('<svg '), `${c.entry} valid SVG`);
+      if (c.expectedOffsetKey) {
+        assert.ok(result.offsets?.[c.expectedOffsetKey], `${c.entry} offset metadata`);
+      }
+    }
+  });
+
   it('exports a single-part .part.js file with exact panel bounds', async () => {
     const singlePartPath = resolve(tempDir, 'single.part.js');
     writeFileSync(
