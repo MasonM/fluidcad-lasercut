@@ -369,13 +369,13 @@ insert(spacer).translate(150, 0, 0).grounded();
     assert.ok(frontHole, 'Expected r=3 hole for front_plate');
     assert.ok(backHole, 'Expected r=4 hole for back_plate');
 
-    // Standalone front_plate SVG coords for (10, 12) with maxY=50: (10, 38)
+    // Model-origin panel-local SVG coords for (10, 12): (10, -12)
     assertClose(10 + offsets.front_plate[0], frontHole.cx, 1e-3);
-    assertClose(50 - 12 + offsets.front_plate[1], frontHole.cy, 1e-3);
+    assertClose(-12 + offsets.front_plate[1], frontHole.cy, 1e-3);
 
-    // Standalone flipped back_plate SVG coords for local (12, 8) with maxY=30: (-12, 22)
+    // Flipped model-origin panel-local SVG coords for local (12, 8): (-12, -8)
     assertClose(-12 + offsets.back_plate[0], backHole.cx, 1e-3);
-    assertClose(30 - 8 + offsets.back_plate[1], backHole.cy, 1e-3);
+    assertClose(-8 + offsets.back_plate[1], backHole.cy, 1e-3);
 
     // Verify the back_plate hole is physically mirrored relative to its panel left edge:
     // original distance from left edge was 12; flipped distance must be 50 - 12 = 38.
@@ -421,7 +421,7 @@ export const flippedPlate = part('Flipped Plate', () => {
     assertClose(circles[0].cx, 40, 1e-3);
     assertClose(circles[0].cy, 20, 1e-3);
     assertClose(-10 + offsets.solo_flipped[0], circles[0].cx, 1e-3);
-    assertClose(25 - 5 + offsets.solo_flipped[1], circles[0].cy, 1e-3);
+    assertClose(-5 + offsets.solo_flipped[1], circles[0].cy, 1e-3);
   });
 
   it('supports partId and flipForCut in lasercutoutBox sideOptions', async () => {

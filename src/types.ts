@@ -69,6 +69,36 @@ export interface Cutout {
   rotation?: number;
 }
 
+export interface LivingHinge {
+  /** Lower-left X of the bend zone in panel-local coordinates. */
+  x: number;
+  /** Lower-left Y of the bend zone in panel-local coordinates. */
+  y: number;
+  /** Developed width across the bend. */
+  width: number;
+  /** Height along the bend axis (typically spans the panel height). */
+  height: number;
+  /** Minimum spacing between alternating slot centres. Defaults to `thickness / 2`. */
+  pitch?: number;
+  /** Uncut material at the alternating ends of the slots. Defaults to `(thickness * 2) / 3`. */
+  bridge?: number;
+  /** Width of the removed slots (not kerf compensation). Defaults to `0.4`. */
+  slotWidth?: number;
+}
+
+export interface LasercutBendOptions {
+  /** Sheet thickness in mm. */
+  thickness: number;
+  /** Local X where the bend zone begins. */
+  x: number;
+  /** Developed length of the bend zone at mid-thickness. */
+  width: number;
+  /** Bend angle in degrees (strictly between -180 and 180; positive turns +X toward -Z). */
+  angle: number;
+  /** Number of faceted preview slices. Defaults to `24`. */
+  steps?: number;
+}
+
 export interface SvgCutoutOptions {
   /** Path to an `.svg` file (resolved relative to the calling script, workspace root, or cwd). */
   file?: string;
@@ -90,14 +120,22 @@ export interface SvgCutoutOptions {
 export type SvgCutout = string | SvgCutoutOptions;
 
 export interface LasercutoutFeatures {
+  /**
+   * Additional 2D polygon unioned with the panel body after computing `fingerJoints` bounds
+   * solely from `points` (matching `no_joint_points` in `lasercut.scad`).
+   */
+  noJointPoints?: readonly Point2D[];
   simpleTabs?: readonly SimpleTab[];
   simpleTabHoles?: readonly SimpleTabHole[];
   fingerJoints?: readonly FingerJoint[];
   circlesAdd?: readonly CircleFeature[];
   circlesRemove?: readonly CircleFeature[];
   slits?: readonly Slit[];
+  livingHinges?: readonly LivingHinge[];
   cutouts?: readonly Cutout[];
   svgCutouts?: readonly SvgCutout[];
+  /** Optional CSS color string applied to the panel solid in 3D preview. */
+  color?: string;
   /**
    * Unique panel identifier (`[A-Za-z0-9_-]+`) for artwork registration when packing.
    * Named panels stay unrotated, reserve their bounding rectangle during nesting, and
@@ -156,6 +194,10 @@ export interface ExportFlatSvgOptions {
   strokeWidth?: number;
   /** SVG page margin in mm. Defaults to 5. */
   margin?: number;
+  /** If set, export only panels built with this sheet thickness in mm (tolerance 1e-4 mm). */
+  thickness?: number;
+  /** Parameter overrides applied to the model before rendering (keyed by `param()` label). */
+  params?: Record<string, string | number | boolean>;
 }
 
 export interface PanelPlacement {

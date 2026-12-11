@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { AssemblyExportPose } from 'fluidcad';
 import { FluidCadServer, LocalSceneHost, type SceneRenderedData } from 'fluidcad/server/api';
+import { withFlatExportContext } from './context.js';
 import {
   DEFAULT_PACK_SPACING,
   exactPlacedBounds2D,
@@ -95,6 +96,7 @@ function exportRenderedAssemblyFlat(
   spacing: number,
   pack: boolean,
   svgOpts: { strokeWidth?: number; margin?: number },
+  thicknessFilter?: number,
 ): ExportFlatSvgResult {
   const instances = server.getRenderedInstances();
   if (instances.length === 0) {
@@ -150,6 +152,13 @@ function exportRenderedAssemblyFlat(
       partId,
       flipForCut,
     });
+  }
+
+  if (solidEntries.length === 0) {
+    if (thicknessFilter !== undefined) {
+      throw new Error(`No panels matched thickness ${thicknessFilter} mm.`);
+    }
+    throw new Error('The assembly has no solid panels to export.');
   }
 
   const panels: PanelPlacement[] = [];
@@ -271,11 +280,12 @@ function exportRenderedAssemblyFlat(
   }
 
   for (const named of namedTxTy.sort((a, b) => a.partId.localeCompare(b.partId))) {
-    // FluidCAD SvgWriter writes (x, top - y). Translating from a standalone panel
-    // (top = bounds.maxY) to the sheet (top = sheetTop) adds (tx, sheetTop - (bounds.maxY + ty)).
+    // FluidCAD SvgWriter writes (x, sheetTop - y). A panel-local point (x_local, y_local)
+    // (or (-x_local, y_local) when flipped) maps to (±x_local + named.x, -y_local + (sheetTop - named.y)),
+    // so the offset from panel-local SVG coordinates (±x_local, -y_local) is [named.x, sheetTop - named.y].
     rawOffsets[named.partId] = [
       roundOffset(named.x),
-      roundOffset(sheetTop - (named.bounds.maxY + named.y)),
+      roundOffset(sheetTop - named.y),
     ];
   }
 
@@ -319,99 +329,135 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
     throw new Error(`spacing must be a non-negative finite number, got ${spacing}.`);
   }
 
+  if (options.thickness !== undefined) {
+    if (!Number.isFinite(options.thickness) || options.thickness <= 0) {
+      throw new Error(`thickness filter must be a positive number, got ${options.thickness}.`);
+    }
+  }
+
   const svgOpts = {
     ...(options.strokeWidth !== undefined ? { strokeWidth: options.strokeWidth } : {}),
     ...(options.margin !== undefined ? { margin: options.margin } : {}),
   };
 
-  const host = new LocalSceneHost(undefined, { linkEngine: false });
-  const server = new FluidCadServer(host);
-  const sessionsToDestroy = new Set<string>();
+  return withFlatExportContext(
+    { flatExport: true, thicknessFilter: options.thickness },
+    async () => {
+      const host = new LocalSceneHost(undefined, { linkEngine: false });
+      const server = new FluidCadServer(host);
+      const sessionsToDestroy = new Set<string>();
 
-  try {
-    await server.init(workspacePath);
-    const missing = server.describeMissingEngine();
-    if (missing) {
-      throw new Error(missing);
-    }
+      try {
+        await server.init(workspacePath);
+        const missing = server.describeMissingEngine();
+        if (missing) {
+          throw new Error(missing);
+        }
 
-    const rendered = assertRenderedOk(server, await server.processFile(entryPath, true));
-    if (server.getCurrentFileName()) {
-      sessionsToDestroy.add(server.getCurrentFileName());
-    }
+        if (options.params) {
+          for (const [label, value] of Object.entries(options.params)) {
+            const err = server.setParam(entryPath, label, value);
+            if (err) {
+              throw new Error(`Invalid parameter override "${label}": ${err}`);
+            }
+          }
+        }
 
-    if (rendered.sceneKind === 'assembly') {
-      return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts);
-    }
+        const rendered = assertRenderedOk(server, await server.processFile(entryPath, true));
+        if (server.getCurrentFileName()) {
+          sessionsToDestroy.add(server.getCurrentFileName());
+        }
 
-    // For a .part.js file exporting multiple part() definitions (or a single part with pack,
-    // partId, or flipForCut), render through an in-memory assembly so instances can be laid out,
-    // packed, flipped, and tagged with lasercut-panel-offsets consistently.
-    const partRows = rendered.result.filter(
-      (row: { type?: string; parentId?: string | null }) => row?.type === 'part' && !row.parentId,
-    );
-    const hasLasercutMetadata = (rendered.properties ?? []).some(
-      (p) => p.name === PART_ID_PROPERTY || p.name === FLIP_FOR_CUT_PROPERTY,
-    );
-    if (partRows.length > 1 || (partRows.length === 1 && (pack || hasLasercutMetadata))) {
-      const virtualAsmPath = resolve(dirname(entryPath), '__fluidcad_lasercut_flat__.assembly.js');
-      const virtualCode = [
-        `import { insert } from 'fluidcad/core';`,
-        `import * as parts from ${JSON.stringify(entryPath)};`,
-        `for (const [k, v] of Object.entries(parts)) {`,
-        `  if (k !== 'default' && v && typeof v === 'object' && v.getType?.() === 'part-definition') {`,
-        `    insert(v).grounded();`,
-        `  }`,
-        `}`,
-      ].join('\n');
+        if (rendered.sceneKind === 'assembly') {
+          return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts, options.thickness);
+        }
 
-      assertRenderedOk(server, await server.updateLiveCode(virtualAsmPath, virtualCode));
-      if (server.getCurrentFileName()) {
-        sessionsToDestroy.add(server.getCurrentFileName());
-      }
-      if (server.getRenderedInstances().length > 0) {
-        return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts);
-      }
-      if (hasLasercutMetadata) {
-        throw new Error(
-          'Export your part() definition (e.g. `export const panel = part(...)`) to use partId or flipForCut in a .part.js file.',
+        // For a .part.js file exporting multiple part() definitions (or a single part with pack,
+        // partId, or flipForCut), render through an in-memory assembly so instances can be laid out,
+        // packed, flipped, and tagged with lasercut-panel-offsets consistently.
+        const partRows = rendered.result.filter(
+          (row: { type?: string; parentId?: string | null }) => row?.type === 'part' && !row.parentId,
         );
+        const hasLasercutMetadata = (rendered.properties ?? []).some(
+          (p) => p.name === PART_ID_PROPERTY || p.name === FLIP_FOR_CUT_PROPERTY,
+        );
+        if (partRows.length > 1 || (partRows.length === 1 && (pack || hasLasercutMetadata))) {
+          const virtualAsmPath = resolve(dirname(entryPath), '__fluidcad_lasercut_flat__.assembly.js');
+          const virtualCode = [
+            `import { insert } from 'fluidcad/core';`,
+            `import * as parts from ${JSON.stringify(entryPath)};`,
+            `for (const [k, v] of Object.entries(parts)) {`,
+            `  if (k !== 'default' && v && typeof v === 'object' && v.getType?.() === 'part-definition') {`,
+            `    insert(v).grounded();`,
+            `  }`,
+            `}`,
+          ].join('\n');
+
+          if (options.params) {
+            for (const [label, value] of Object.entries(options.params)) {
+              const err = server.setParam(virtualAsmPath, label, value);
+              if (err) {
+                throw new Error(`Invalid parameter override "${label}": ${err}`);
+              }
+            }
+          }
+
+          assertRenderedOk(server, await server.updateLiveCode(virtualAsmPath, virtualCode));
+          if (server.getCurrentFileName()) {
+            sessionsToDestroy.add(server.getCurrentFileName());
+          }
+          if (server.getRenderedInstances().length > 0) {
+            return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts, options.thickness);
+          }
+          if (hasLasercutMetadata) {
+            throw new Error(
+              'Export your part() definition (e.g. `export const panel = part(...)`) to use partId or flipForCut in a .part.js file.',
+            );
+          }
+          assertRenderedOk(server, await server.processFile(entryPath, true));
+        }
+
+        const shapeIds = (server.getShapesList()?.shapes ?? [])
+          .filter((s) => s.kind === 'solid')
+          .map((s) => s.shapeId);
+        if (shapeIds.length === 0) {
+          if (options.thickness !== undefined) {
+            throw new Error(`No panels matched thickness ${options.thickness} mm.`);
+          }
+          throw new Error('The model has no solid panels to export.');
+        }
+
+        const exported = server.exportShapes('all', { format: 'svg', plane: 'top', svg: svgOpts });
+        if (!exported || 'reason' in exported) {
+          throw new Error(`FluidCAD SVG export failed: ${exported?.reason ?? 'no shapes rendered'}`);
+        }
+
+        const bounds = measureShapeBounds(server, shapeIds);
+        const panels: PanelPlacement[] = bounds
+          ? [
+              {
+                name: partRows[0]?.name ?? exported.fileName,
+                x: bounds.minX,
+                y: bounds.minY,
+                width: bounds.maxX - bounds.minX,
+                height: bounds.maxY - bounds.minY,
+              },
+            ]
+          : [];
+
+        return {
+          svg: typeof exported.data === 'string' ? exported.data : Buffer.from(exported.data).toString('utf8'),
+          fileName: exported.fileName,
+          panels,
+          ...(exported.warnings ? { warnings: exported.warnings } : {}),
+        };
+      } finally {
+        for (const session of sessionsToDestroy) {
+          server.destroySession(session);
+        }
+        server.closeCurrentFile();
+        await host.server?.close();
       }
-      assertRenderedOk(server, await server.processFile(entryPath, true));
-    }
-
-    const exported = server.exportShapes('all', { format: 'svg', plane: 'top', svg: svgOpts });
-    if (!exported || 'reason' in exported) {
-      throw new Error(`FluidCAD SVG export failed: ${exported?.reason ?? 'no shapes rendered'}`);
-    }
-
-    const shapeIds = (server.getShapesList()?.shapes ?? [])
-      .filter((s) => s.kind === 'solid')
-      .map((s) => s.shapeId);
-    const bounds = measureShapeBounds(server, shapeIds);
-    const panels: PanelPlacement[] = bounds
-      ? [
-          {
-            name: partRows[0]?.name ?? exported.fileName,
-            x: bounds.minX,
-            y: bounds.minY,
-            width: bounds.maxX - bounds.minX,
-            height: bounds.maxY - bounds.minY,
-          },
-        ]
-      : [];
-
-    return {
-      svg: typeof exported.data === 'string' ? exported.data : Buffer.from(exported.data).toString('utf8'),
-      fileName: exported.fileName,
-      panels,
-      ...(exported.warnings ? { warnings: exported.warnings } : {}),
-    };
-  } finally {
-    for (const session of sessionsToDestroy) {
-      server.destroySession(session);
-    }
-    server.closeCurrentFile();
-    await host.server?.close();
-  }
+    },
+  );
 }

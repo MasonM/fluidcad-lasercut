@@ -1,7 +1,9 @@
 import { dirname } from 'node:path';
 import { getSceneManager } from 'fluidcad';
-import { fuse, property, subtract } from 'fluidcad/core';
+import { color as applyColor, extrude, fuse, property, sketch, subtract } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
+import { rect } from 'fluidcad/shapes';
+import { matchesThicknessFilter } from './context.js';
 import {
   boundsOfPoints,
   directionToAngle,
@@ -12,7 +14,13 @@ import {
 import { buildFingerJointSolids } from './joints/finger-joint.js';
 import { buildSimpleTab, buildSimpleTabHole } from './joints/simple-tab.js';
 import { applySvgCutout } from './svg-cutout.js';
-import type { Cutout, LasercutoutOptions, LasercutoutSquareOptions, Slit } from './types.js';
+import type {
+  Cutout,
+  LasercutoutOptions,
+  LasercutoutSquareOptions,
+  LivingHinge,
+  Slit,
+} from './types.js';
 
 /** Small outward overhang so edge slits break cleanly through the panel boundary. */
 const SLIT_EDGE_OVERHANG = 0.01;
@@ -20,6 +28,7 @@ const SLIT_EDGE_OVERHANG = 0.01;
 export const PART_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 export const PART_ID_PROPERTY = 'lasercutPartId';
 export const FLIP_FOR_CUT_PROPERTY = 'lasercutFlipForCut';
+export const THICKNESS_PROPERTY = 'lasercutThickness';
 
 function buildSlit(slit: Slit, panelThickness: number): ISceneObject {
   const width = slit.thickness ?? panelThickness;
@@ -60,22 +69,75 @@ function buildCutout(cutout: Cutout, panelThickness: number): ISceneObject {
   );
 }
 
+function validateLivingHinge(hinge: LivingHinge, panelThickness: number): {
+  pitch: number;
+  bridge: number;
+  slotWidth: number;
+  columns: number;
+} {
+  const pitch = hinge.pitch ?? panelThickness / 2;
+  const bridge = hinge.bridge ?? (panelThickness * 2) / 3;
+  const slotWidth = hinge.slotWidth ?? 0.4;
+
+  if (hinge.width <= 0 || hinge.height <= 0) {
+    throw new Error(`Living hinge dimensions must be positive, got ${hinge.width}x${hinge.height}.`);
+  }
+  if (!(pitch > slotWidth && slotWidth > 0)) {
+    throw new Error(
+      `Living hinge pitch (${pitch}) must exceed its positive slotWidth (${slotWidth}).`,
+    );
+  }
+  if (!(bridge > 0 && hinge.height > 2 * bridge)) {
+    throw new Error(
+      `Living hinge height (${hinge.height}) must exceed twice the end bridge (${bridge}).`,
+    );
+  }
+  if (hinge.width < 2 * pitch) {
+    throw new Error(
+      `Living hinge needs at least two slot columns (width=${hinge.width}, pitch=${pitch}).`,
+    );
+  }
+  return { pitch, bridge, slotWidth, columns: Math.floor(hinge.width / pitch + 1e-9) };
+}
+
+function cutLivingHinge(
+  target: ISceneObject,
+  hinge: LivingHinge,
+  panelThickness: number,
+): ISceneObject {
+  const { bridge, slotWidth, columns } = validateLivingHinge(hinge, panelThickness);
+  // Alternating slots are strictly disjoint (pitch > slotWidth), so cut all columns in one sketch.
+  const s = sketch('xy', () => {
+    for (let i = 0; i < columns; i++) {
+      const slotX = hinge.x + ((i + 0.5) * hinge.width) / columns - slotWidth / 2;
+      const slotY = hinge.y + (i % 2 === 0 ? -SLIT_EDGE_OVERHANG : bridge);
+      const slotH = hinge.height - bridge + SLIT_EDGE_OVERHANG;
+      rect([slotX, slotY], slotWidth, slotH);
+    }
+  });
+  return extrude(panelThickness * 2, panelThickness, s).remove().scope(target);
+}
+
 /**
  * Create a laser-cut panel from a 2D polygon outline in the XY plane (extruded along +Z by `thickness`).
  * Call this inside a FluidCAD `part(...)` body.
+ * Returns `null` when an active `exportFlatSvg({ thickness })` filter excludes this panel.
  */
-export function lasercutout(options: LasercutoutOptions): ISceneObject {
+export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
   const {
     thickness,
     points,
+    noJointPoints,
     simpleTabs = [],
     simpleTabHoles = [],
     fingerJoints = [],
     circlesAdd = [],
     circlesRemove = [],
     slits = [],
+    livingHinges = [],
     cutouts = [],
     svgCutouts = [],
+    color,
     partId,
     flipForCut = false,
   } = options;
@@ -90,12 +152,21 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject {
       );
     }
   }
+  for (const hinge of livingHinges) {
+    validateLivingHinge(hinge, thickness);
+  }
+
+  // Skip building geometry entirely when an export thickness filter excludes this sheet.
+  if (!matchesThicknessFilter(thickness)) {
+    return null;
+  }
 
   // Publish lasercut metadata on the enclosing FluidCAD part() when inside one so
-  // assembly instances carry partId and flipForCut natively through instance.properties.
+  // assembly instances carry thickness, partId, and flipForCut natively through instance.properties.
   const sceneManager = getSceneManager();
   const activePart = sceneManager?.currentScene?.getActivePart?.() ?? null;
   if (activePart) {
+    property('Lasercut Thickness', THICKNESS_PROPERTY, thickness);
     if (partId) {
       property('Lasercut Part ID', PART_ID_PROPERTY, partId);
     }
@@ -108,6 +179,9 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject {
   const bounds = boundsOfPoints(points);
 
   const additives: ISceneObject[] = [];
+  if (noJointPoints && noJointPoints.length > 0) {
+    additives.push(extrudePolygon(noJointPoints, thickness));
+  }
   for (const joint of fingerJoints) {
     additives.push(...buildFingerJointSolids(joint, thickness, bounds));
   }
@@ -140,6 +214,10 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject {
     body = subtract(body, tool);
   }
 
+  for (const hinge of livingHinges) {
+    body = cutLivingHinge(body, hinge, thickness);
+  }
+
   if (svgCutouts.length > 0) {
     const searchDirs: string[] = [];
     const partFile = (activePart as { sourceLocation?: { filePath?: string } } | null)
@@ -157,6 +235,10 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject {
     }
   }
 
+  if (color) {
+    applyColor(color, body);
+  }
+
   return body;
 }
 
@@ -164,7 +246,7 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject {
  * Convenience wrapper around `lasercutout` for a rectangular panel of size `x` by `y`
  * anchored at `[0, 0]` in the XY plane.
  */
-export function lasercutoutSquare(options: LasercutoutSquareOptions): ISceneObject {
+export function lasercutoutSquare(options: LasercutoutSquareOptions): ISceneObject | null {
   const { thickness, x, y, ...features } = options;
   if (x <= 0 || y <= 0) {
     throw new Error(`lasercutoutSquare dimensions must be positive, got ${x}x${y}.`);

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import type { ISceneObject } from 'fluidcad/core';
-import { cutPolygonWithHoles } from './geometry.js';
+import { cutPolygonWithHoles, cutRegionsWithHoles } from './geometry.js';
 import { extractSvgContours, parseSvgDocument, resolveSvgDocumentFrame, type SvgPoint } from './svg.js';
 import type { Point2D, SvgCutout, SvgCutoutOptions } from './types.js';
 
@@ -27,6 +27,104 @@ function signedArea(pts: readonly Point2D[]): number {
     sum += a[0] * b[1] - b[0] * a[1];
   }
   return sum / 2;
+}
+
+function pointSegmentDistSq(p: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-18) {
+    const ex = p[0] - a[0];
+    const ey = p[1] - a[1];
+    return ex * ex + ey * ey;
+  }
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+  const px = a[0] + t * dx;
+  const py = a[1] + t * dy;
+  const ex = p[0] - px;
+  const ey = p[1] - py;
+  return ex * ex + ey * ey;
+}
+
+function rdpOpen(pts: readonly Point2D[], epsSq: number): Point2D[] {
+  if (pts.length <= 2) return [...pts];
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  let maxDistSq = -1;
+  let maxIdx = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const d = pointSegmentDistSq(pts[i], first, last);
+    if (d > maxDistSq) {
+      maxDistSq = d;
+      maxIdx = i;
+    }
+  }
+  if (maxDistSq > epsSq) {
+    const left = rdpOpen(pts.slice(0, maxIdx + 1), epsSq);
+    const right = rdpOpen(pts.slice(maxIdx), epsSq);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [first, last];
+}
+
+/** Simplify a closed 2D ring with Ramer-Douglas-Peucker chord tolerance `eps` (mm). */
+function simplifyClosedRing(pts: readonly Point2D[], eps = 0.005): Point2D[] {
+  if (pts.length <= 4) return [...pts];
+  // Split at the two farthest vertices so closed-loop simplification stays symmetric and exact.
+  let idxA = 0;
+  let maxD = -1;
+  for (let i = 1; i < pts.length; i++) {
+    const d = (pts[i][0] - pts[0][0]) ** 2 + (pts[i][1] - pts[0][1]) ** 2;
+    if (d > maxD) {
+      maxD = d;
+      idxA = i;
+    }
+  }
+  let idxB = 0;
+  maxD = -1;
+  for (let i = 0; i < pts.length; i++) {
+    const d = (pts[i][0] - pts[idxA][0]) ** 2 + (pts[i][1] - pts[idxA][1]) ** 2;
+    if (d > maxD) {
+      maxD = d;
+      idxB = i;
+    }
+  }
+  const lo = Math.min(idxA, idxB);
+  const hi = Math.max(idxA, idxB);
+  if (lo === hi) return [...pts];
+  const epsSq = eps * eps;
+  const arc1 = rdpOpen(pts.slice(lo, hi + 1), epsSq);
+  const arc2 = rdpOpen([...pts.slice(hi), ...pts.slice(0, lo + 1)], epsSq);
+  const simplified = [...arc1.slice(0, -1), ...arc2.slice(0, -1)];
+  return simplified.length >= 3 ? simplified : [...pts];
+}
+
+function segmentsIntersect(a1: Point2D, a2: Point2D, b1: Point2D, b2: Point2D): boolean {
+  const ccw = (p: Point2D, q: Point2D, r: Point2D) =>
+    (r[1] - p[1]) * (q[0] - p[0]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = ccw(a1, a2, b1);
+  const d2 = ccw(a1, a2, b2);
+  const d3 = ccw(b1, b2, a1);
+  const d4 = ccw(b1, b2, a2);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+function ringsCross(a: readonly Point2D[], b: readonly Point2D[]): boolean {
+  const ba = ringBounds(a);
+  const bb = ringBounds(b);
+  if (ba.maxX < bb.minX || bb.maxX < ba.minX || ba.maxY < bb.minY || bb.maxY < ba.minY) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    const a1 = a[i];
+    const a2 = a[(i + 1) % a.length];
+    for (let j = 0; j < b.length; j++) {
+      if (segmentsIntersect(a1, a2, b[j], b[(j + 1) % b.length])) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function dedupeRing(pts: readonly Point2D[], eps = 1e-5): Point2D[] {
@@ -188,7 +286,7 @@ export function parseSvgCutoutPolygons(
         mx * sin + my * cos + y,
       ];
     });
-    const clean = dedupeRing(transformed);
+    const clean = simplifyClosedRing(dedupeRing(transformed));
     if (clean.length < 3) continue;
     const area = Math.abs(signedArea(clean));
     if (area < 1e-5) continue;
@@ -240,9 +338,32 @@ export function applySvgCutout(
   searchDirs: readonly string[] = [process.cwd()],
 ): ISceneObject {
   const regions = parseSvgCutoutPolygons(cutout, searchDirs);
-  let body = target;
+  if (regions.length <= 1) {
+    return regions.length === 1
+      ? cutPolygonWithHoles(target, regions[0].exterior, regions[0].holes, panelThickness)
+      : target;
+  }
+
+  // Group non-crossing regions into batches so disjoint contours (e.g. decorative rosettes)
+  // cut in a single OCCT boolean instead of O(N) sequential booleans.
+  const batches: SvgCutoutRegion[][] = [];
   for (const region of regions) {
-    body = cutPolygonWithHoles(body, region.exterior, region.holes, panelThickness);
+    let placed = false;
+    for (const batch of batches) {
+      if (!batch.some((other) => ringsCross(region.exterior, other.exterior))) {
+        batch.push(region);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      batches.push([region]);
+    }
+  }
+
+  let body = target;
+  for (const batch of batches) {
+    body = cutRegionsWithHoles(body, batch, panelThickness);
   }
   return body;
 }

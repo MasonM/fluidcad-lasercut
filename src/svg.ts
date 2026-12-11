@@ -1,6 +1,7 @@
 import { createSVGWindow } from 'svgdom';
 import {
   Matrix,
+  PathArray,
   Point,
   registerWindow,
   SVG,
@@ -281,8 +282,13 @@ function samplePathElement(
   circleSegments: number,
   curveSegments: number,
 ): SvgPoint[][] {
-  // svg.js PathArray normalizes all relative commands and implicit repeats into absolute segments.
-  const segments = Array.from(el.array()) as unknown as Array<[string, ...number[]]>;
+  const rawD = String(el.attr('d') ?? '').trim();
+  if (!rawD) {
+    return [];
+  }
+  // svg.js PathArray normalizes all relative commands and implicit repeats into absolute segments,
+  // but throws if `d` starts with whitespace (e.g. OpenSCAD's multi-line `<path d="\nM ...">`).
+  const segments = Array.from(new PathArray(rawD)) as unknown as Array<[string, ...number[]]>;
   const rings: SvgPoint[][] = [];
   let current: SvgPoint[] = [];
   let cx = 0;
@@ -585,5 +591,23 @@ export function extractSvgContours(
     }
   }
 
+  return contours;
+}
+
+/**
+ * Extract all closed 2D cut contours from an exported SVG document string (reading `#visible`
+ * when present, as written by FluidCAD's SvgWriter, or the root `<svg>` otherwise).
+ * Circles, ellipses, arcs, and Bézier segments are sampled into closed point rings in SVG coordinates.
+ */
+export function readSvgSubpaths(
+  svgText: string,
+  options: ExtractContoursOptions = {},
+): SvgPoint[][] {
+  const { root } = parseSvgDocument(svgText);
+  const scope = root.findOne('#visible') ?? root;
+  const contours = extractSvgContours(scope, root, options);
+  if (contours.length === 0) {
+    throw new Error('Expected at least one closed contour in the SVG.');
+  }
   return contours;
 }

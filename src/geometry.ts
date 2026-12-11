@@ -95,6 +95,41 @@ export function extrudePolygon(
 }
 
 /**
+ * Cut one or more disjoint 2D polygons (each with optional nested hole loops) cleanly through
+ * `target` in a single FluidCAD `extrude(...).remove().scope(target)` boolean, preserving islands.
+ */
+export function cutRegionsWithHoles(
+  target: ISceneObject,
+  regions: readonly { exterior: readonly Point2D[]; holes: readonly (readonly Point2D[])[] }[],
+  thickness: number,
+): ISceneObject {
+  if (regions.length === 0) {
+    return target;
+  }
+  const cleaned = regions.map((r) => ({
+    outer: cleanPolygonPoints(r.exterior),
+    holes: r.holes.map((h) => cleanPolygonPoints(h)),
+  }));
+  const s = sketch('xy', () => {
+    for (const { outer, holes } of cleaned) {
+      for (let i = 0; i < outer.length; i++) {
+        const a = outer[i];
+        const b = outer[(i + 1) % outer.length];
+        line([a[0], a[1]], [b[0], b[1]]);
+      }
+      for (const holeVerts of holes) {
+        for (let i = 0; i < holeVerts.length; i++) {
+          const a = holeVerts[i];
+          const b = holeVerts[(i + 1) % holeVerts.length];
+          line([a[0], a[1]], [b[0], b[1]]);
+        }
+      }
+    }
+  });
+  return extrude(thickness * 2, thickness, s).remove().scope(target);
+}
+
+/**
  * Cut a 2D polygon (with optional nested hole loops) cleanly through `target` using
  * FluidCAD's scoped `extrude(...).remove().scope(target)`, preserving inner islands.
  */
@@ -104,23 +139,7 @@ export function cutPolygonWithHoles(
   holes: readonly (readonly Point2D[])[],
   thickness: number,
 ): ISceneObject {
-  const outerVerts = cleanPolygonPoints(exterior);
-  const holeVertsList = holes.map((h) => cleanPolygonPoints(h));
-  const s = sketch('xy', () => {
-    for (let i = 0; i < outerVerts.length; i++) {
-      const a = outerVerts[i];
-      const b = outerVerts[(i + 1) % outerVerts.length];
-      line([a[0], a[1]], [b[0], b[1]]);
-    }
-    for (const holeVerts of holeVertsList) {
-      for (let i = 0; i < holeVerts.length; i++) {
-        const a = holeVerts[i];
-        const b = holeVerts[(i + 1) % holeVerts.length];
-        line([a[0], a[1]], [b[0], b[1]]);
-      }
-    }
-  });
-  return extrude(thickness * 2, thickness, s).remove().scope(target);
+  return cutRegionsWithHoles(target, [{ exterior, holes }], thickness);
 }
 
 /**
