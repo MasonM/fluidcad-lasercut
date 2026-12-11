@@ -1,8 +1,9 @@
 # fluidcad-lasercut
 
-A TypeScript package for [FluidCAD](https://github.com/Fluid-CAD/FluidCAD) that builds 3D laser-cut assemblies from 2D panels — supporting simple tabs, finger joints, boxes, circles, slits, cutouts, and SVG cutouts — and automatically exports flat 1:1 (or tightly packed) SVG cut sheets.
+A POC TypeScript package for [FluidCAD](https://github.com/Fluid-CAD/FluidCAD) that builds 3D laser-cut assemblies from 2D panels — supporting simple tabs, finger joints, boxes, circles, slits, cutouts, and SVG cutouts — and automatically exports flat 1:1 (or tightly packed) SVG cut sheets. Heavily inspired by [lasercut.scad](https://github.com/bmsleight/lasercut).
 
-Heavily inspired by [lasercut.scad](https://github.com/bmsleight/lasercut).
+> [!WARNING]
+> This is tightly coupled to FluidCAD internals and will probably break with the next release. Don't rely on this.
 
 ## Installation
 
