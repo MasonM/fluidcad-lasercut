@@ -1,3 +1,4 @@
+import { getSceneManager } from 'fluidcad';
 import { common, extrude, fuse, rotate, sketch, translate } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
@@ -40,7 +41,10 @@ export function lasercutBend(
   if (!body || angle === 0) {
     return body;
   }
-  markBendEncountered();
+  const activePart = getSceneManager()?.currentScene?.getActivePart?.() as {
+    partName?: string;
+  } | null;
+  markBendEncountered(activePart?.partName);
   if (shouldUnbendForFlat()) {
     return body;
   }

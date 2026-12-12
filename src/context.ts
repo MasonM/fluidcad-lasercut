@@ -1,13 +1,19 @@
 const FLAT_EXPORT_KEY = Symbol.for('fluidcad-lasercut.flatExport');
 const UNBEND_FOR_FLAT_KEY = Symbol.for('fluidcad-lasercut.unbendForFlat');
-const BEND_ENCOUNTERED_KEY = Symbol.for('fluidcad-lasercut.bendEncountered');
-const MATERIAL_FILTER_KEY = Symbol.for('fluidcad-lasercut.materialFilter');
+const BEND_STATE_KEY = Symbol.for('fluidcad-lasercut.bendState');
+const ONLY_PART_NAMES_KEY = Symbol.for('fluidcad-lasercut.onlyPartNames');
+
+export interface BendTracker {
+  encountered: boolean;
+  partNames: Set<string>;
+  hasUnnamed: boolean;
+}
 
 type GlobalContext = typeof globalThis & {
   [FLAT_EXPORT_KEY]?: boolean;
   [UNBEND_FOR_FLAT_KEY]?: boolean;
-  [BEND_ENCOUNTERED_KEY]?: boolean;
-  [MATERIAL_FILTER_KEY]?: string | null;
+  [BEND_STATE_KEY]?: BendTracker | null;
+  [ONLY_PART_NAMES_KEY]?: ReadonlySet<string> | null;
 };
 
 /**
@@ -33,44 +39,56 @@ export function shouldUnbendForFlat(): boolean {
 }
 
 /** Record that the active render encountered a non-zero `lasercutBend()`. */
-export function markBendEncountered(): void {
-  (globalThis as GlobalContext)[BEND_ENCOUNTERED_KEY] = true;
+export function markBendEncountered(partName?: string): void {
+  const tracker = (globalThis as GlobalContext)[BEND_STATE_KEY];
+  if (!tracker) {
+    return;
+  }
+  tracker.encountered = true;
+  if (partName) {
+    tracker.partNames.add(partName);
+  } else {
+    tracker.hasUnnamed = true;
+  }
 }
 
-/** Returns true if a non-zero `lasercutBend()` ran inside the active `withFlatExportContext`. */
-export function wasBendEncountered(): boolean {
-  return (globalThis as GlobalContext)[BEND_ENCOUNTERED_KEY] === true;
+/** Returns the bend-tracking summary from the active `withFlatExportContext`. */
+export function getBendTracker(): BendTracker {
+  return (
+    (globalThis as GlobalContext)[BEND_STATE_KEY] ?? {
+      encountered: false,
+      partNames: new Set(),
+      hasUnnamed: false,
+    }
+  );
 }
 
-/** Returns the active material filter during `exportFlatSvg`, or `null` if unfiltered. */
-export function getMaterialFilter(): string | null {
-  const value = (globalThis as GlobalContext)[MATERIAL_FILTER_KEY];
-  return typeof value === 'string' && value !== '' ? value : null;
-}
-
-/** Returns true when no material filter is active or `material` matches the active filter. */
-export function matchesMaterialFilter(material?: string): boolean {
-  const filter = getMaterialFilter();
-  if (filter === null) {
+/**
+ * Returns true when `lasercutout()` should build geometry for `partName`.
+ * During the unbend pass after interference checking, only previously bent parts need rebuilding.
+ */
+export function shouldBuildPart(partName?: string): boolean {
+  const only = (globalThis as GlobalContext)[ONLY_PART_NAMES_KEY];
+  if (!only) {
     return true;
   }
-  return material === filter;
+  return Boolean(partName && only.has(partName));
 }
 
-/** Run `fn` with flat-export, bend mode, and optional material filter context active on `globalThis`. */
+/** Run `fn` with flat-export and bend mode context active on `globalThis`. */
 export async function withFlatExportContext<T>(
-  options: { flatExport: boolean; unbend?: boolean; materialFilter?: string },
+  options: { flatExport: boolean; unbend?: boolean; onlyPartNames?: ReadonlySet<string> },
   fn: () => Promise<T>,
 ): Promise<T> {
   const g = globalThis as GlobalContext;
   const prevFlat = g[FLAT_EXPORT_KEY];
   const prevUnbend = g[UNBEND_FOR_FLAT_KEY];
-  const prevBendEncountered = g[BEND_ENCOUNTERED_KEY];
-  const prevMaterial = g[MATERIAL_FILTER_KEY];
+  const prevBendState = g[BEND_STATE_KEY];
+  const prevOnly = g[ONLY_PART_NAMES_KEY];
   g[FLAT_EXPORT_KEY] = options.flatExport;
   g[UNBEND_FOR_FLAT_KEY] = options.unbend ?? options.flatExport;
-  g[BEND_ENCOUNTERED_KEY] = false;
-  g[MATERIAL_FILTER_KEY] = options.materialFilter ?? null;
+  g[BEND_STATE_KEY] = { encountered: false, partNames: new Set(), hasUnnamed: false };
+  g[ONLY_PART_NAMES_KEY] = options.onlyPartNames ?? null;
   try {
     return await fn();
   } finally {
@@ -84,15 +102,15 @@ export async function withFlatExportContext<T>(
     } else {
       g[UNBEND_FOR_FLAT_KEY] = prevUnbend;
     }
-    if (prevBendEncountered === undefined) {
-      delete g[BEND_ENCOUNTERED_KEY];
+    if (prevBendState === undefined) {
+      delete g[BEND_STATE_KEY];
     } else {
-      g[BEND_ENCOUNTERED_KEY] = prevBendEncountered;
+      g[BEND_STATE_KEY] = prevBendState;
     }
-    if (prevMaterial === undefined) {
-      delete g[MATERIAL_FILTER_KEY];
+    if (prevOnly === undefined) {
+      delete g[ONLY_PART_NAMES_KEY];
     } else {
-      g[MATERIAL_FILTER_KEY] = prevMaterial;
+      g[ONLY_PART_NAMES_KEY] = prevOnly;
     }
   }
 }

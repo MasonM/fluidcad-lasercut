@@ -1,8 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import type { AssemblyExportPose } from 'fluidcad';
+import { basename, dirname, resolve } from 'node:path';
 import { FluidCadServer, LocalSceneHost, type SceneRenderedData } from 'fluidcad/server/api';
-import { wasBendEncountered, withFlatExportContext } from './context.js';
+import { getBendTracker, withFlatExportContext, type BendTracker } from './context.js';
 import {
   DEFAULT_PACK_SPACING,
   exactPlacedBounds2D,
@@ -10,13 +9,19 @@ import {
   injectPanelOffsets,
   MIN_PACK_SPACING,
   nestPanels,
-  placementToPose,
   roundOffset,
   type Bounds3D,
   type NestItemInput,
 } from './pack.js';
-import { FLIP_FOR_CUT_PROPERTY, PART_ID_PROPERTY } from './panel.js';
-import type { ExportFlatSvgOptions, ExportFlatSvgResult, PanelPlacement } from './types.js';
+import { FLIP_FOR_CUT_PROPERTY, MATERIAL_PROPERTY, PART_ID_PROPERTY } from './panel.js';
+import { composeSheetSvg, parsePartSvg, type ParsedPartSvg, type SheetPlacementItem } from './svg-compose.js';
+import type {
+  ExportFlatSvgOptions,
+  ExportFlatSvgResult,
+  ExportFlatSvgsByMaterialOptions,
+  ExportFlatSvgsByMaterialResult,
+  PanelPlacement,
+} from './types.js';
 
 const SCRIPT_SUFFIXES = ['.part.js', '.assembly.js', '.fluid.js'] as const;
 
@@ -135,13 +140,63 @@ function measureShapeBounds(server: FluidCadServer, shapeIds: readonly string[])
   return found ? { minX, minY, minZ, maxX, maxY, maxZ } : null;
 }
 
-function exportRenderedAssemblyFlat(
-  server: FluidCadServer,
-  spacing: number,
-  pack: boolean,
-  svgOpts: { strokeWidth?: number; margin?: number },
-  materialFilter?: string,
-): ExportFlatSvgResult {
+interface SolidEntry {
+  instanceId: string;
+  name: string;
+  partName: string;
+  fluidPartId: string;
+  bounds: Bounds3D;
+  shapeIds: string[];
+  partId?: string;
+  material?: string;
+  flipForCut: boolean;
+}
+
+interface CachedPartProjection {
+  svgText: string;
+  parsed: ParsedPartSvg;
+  contour?: ReturnType<typeof extractExteriorPolygon>;
+  warnings: string[];
+}
+
+class PartProjectionCache {
+  private readonly cache = new Map<string, CachedPartProjection>();
+
+  get(server: FluidCadServer, entry: SolidEntry): CachedPartProjection {
+    let cached = this.cache.get(entry.fluidPartId);
+    if (!cached) {
+      const outcome = server.exportShapes(entry.shapeIds, {
+        format: 'svg',
+        plane: 'top',
+        svg: { margin: 0 },
+      });
+      if (!outcome || 'reason' in outcome) {
+        throw new Error(
+          `FluidCAD SVG export failed for "${entry.name}": ${outcome?.reason ?? 'no shapes rendered'}`,
+        );
+      }
+      const svgText =
+        typeof outcome.data === 'string' ? outcome.data : Buffer.from(outcome.data).toString('utf8');
+      cached = {
+        svgText,
+        parsed: parsePartSvg(svgText),
+        warnings: outcome.warnings ? [...outcome.warnings] : [],
+      };
+      this.cache.set(entry.fluidPartId, cached);
+    }
+    return cached;
+  }
+
+  getContour(server: FluidCadServer, entry: SolidEntry): ReturnType<typeof extractExteriorPolygon> {
+    const proj = this.get(server, entry);
+    if (!proj.contour) {
+      proj.contour = extractExteriorPolygon(proj.svgText, entry.bounds);
+    }
+    return proj.contour;
+  }
+}
+
+function collectSolidEntries(server: FluidCadServer): SolidEntry[] {
   const instances = server.getRenderedInstances();
   if (instances.length === 0) {
     throw new Error('The assembly has no part instances to export.');
@@ -149,17 +204,7 @@ function exportRenderedAssemblyFlat(
 
   const partInfoById = new Map<string, { bounds: Bounds3D; shapeIds: string[] } | null>();
   const seenPartIds = new Set<string>();
-
-  interface SolidEntry {
-    inst: (typeof instances)[number];
-    bounds: Bounds3D;
-    shapeIds: string[];
-    partId?: string;
-    flipForCut: boolean;
-  }
-
   const solidEntries: SolidEntry[] = [];
-  const livePoses: AssemblyExportPose[] = [];
 
   for (const inst of instances) {
     const rawPartId = inst.properties?.[PART_ID_PROPERTY];
@@ -170,6 +215,8 @@ function exportRenderedAssemblyFlat(
       }
       seenPartIds.add(partId);
     }
+    const rawMaterial = inst.properties?.[MATERIAL_PROPERTY];
+    const material = typeof rawMaterial === 'string' && rawMaterial !== '' ? rawMaterial : undefined;
     const flipForCut = inst.properties?.[FLIP_FOR_CUT_PROPERTY] === true;
 
     let info = partInfoById.get(inst.partId);
@@ -181,74 +228,68 @@ function exportRenderedAssemblyFlat(
     }
 
     if (!info) {
-      livePoses.push({
-        instanceId: inst.instanceId,
-        position: { x: 0, y: 0, z: 0 },
-        quaternion: { x: 0, y: 0, z: 0, w: 1 },
-      });
       continue;
     }
 
     solidEntries.push({
-      inst,
+      instanceId: inst.instanceId,
+      name: inst.name,
+      partName: inst.partName,
+      fluidPartId: inst.partId,
       bounds: info.bounds,
       shapeIds: info.shapeIds,
       partId,
+      material,
       flipForCut,
     });
   }
 
-  if (solidEntries.length === 0) {
-    if (materialFilter !== undefined) {
-      throw new Error(`No panels matched material "${materialFilter}".`);
-    }
-    throw new Error('The assembly has no solid panels to export.');
-  }
+  return solidEntries;
+}
 
+function composeSheetFromEntries(
+  server: FluidCadServer,
+  cache: PartProjectionCache,
+  solidEntries: readonly SolidEntry[],
+  spacing: number,
+  pack: boolean,
+  svgOpts: { strokeWidth?: number; margin?: number },
+  title: string,
+  fileName: string,
+): ExportFlatSvgResult {
   const panels: PanelPlacement[] = [];
+  const placementItems: SheetPlacementItem[] = [];
   const rawOffsets: Record<string, [number, number]> = {};
-  const namedTxTy: Array<{ partId: string; bounds: Bounds3D; x: number; y: number }> = [];
+  const namedTxTy: Array<{ partId: string; x: number; y: number }> = [];
+  const warnings = new Set<string>();
   let sheetTop = -Infinity;
 
   if (pack && solidEntries.length > 0) {
-    const contourByPartId = new Map<string, ReturnType<typeof extractExteriorPolygon>>();
-    const nestInputs: NestItemInput[] = solidEntries.map((entry) => {
-      let contour: ReturnType<typeof extractExteriorPolygon> = [];
-      if (!entry.partId) {
-        const cached = contourByPartId.get(entry.inst.partId);
-        if (cached) {
-          contour = cached;
-        } else {
-          const partSvgOutcome = server.exportShapes(entry.shapeIds, {
-            format: 'svg',
-            plane: 'top',
-          });
-          if (partSvgOutcome && !('reason' in partSvgOutcome)) {
-            const svgText =
-              typeof partSvgOutcome.data === 'string'
-                ? partSvgOutcome.data
-                : Buffer.from(partSvgOutcome.data).toString('utf8');
-            contour = extractExteriorPolygon(svgText, entry.bounds);
-          } else {
-            contour = extractExteriorPolygon('', entry.bounds);
-          }
-          contourByPartId.set(entry.inst.partId, contour);
-        }
-      }
-      return {
-        bounds: entry.bounds,
-        contour,
-        fixedOrientation: Boolean(entry.partId),
-        flipForCut: entry.flipForCut,
-      };
-    });
+    const nestInputs: NestItemInput[] = solidEntries.map((entry) => ({
+      bounds: entry.bounds,
+      contour: entry.partId ? [] : cache.getContour(server, entry),
+      fixedOrientation: Boolean(entry.partId),
+      flipForCut: entry.flipForCut,
+    }));
 
     const { placements } = nestPanels(nestInputs, spacing);
 
     for (let i = 0; i < solidEntries.length; i++) {
       const entry = solidEntries[i];
       const placement = placements[i];
-      livePoses.push(placementToPose(entry.inst.instanceId, placement, entry.bounds, entry.flipForCut));
+      const proj = cache.get(server, entry);
+      for (const w of proj.warnings) warnings.add(w);
+
+      placementItems.push({
+        part: proj.parsed,
+        bounds: entry.bounds,
+        placement: {
+          x: placement.x,
+          y: placement.y,
+          rotationDegrees: placement.rotationDegrees,
+        },
+        flipForCut: entry.flipForCut,
+      });
 
       const placedBounds = exactPlacedBounds2D(
         entry.bounds,
@@ -262,8 +303,8 @@ function exportRenderedAssemblyFlat(
       }
 
       panels.push({
-        name: entry.inst.name,
-        instanceId: entry.inst.instanceId,
+        name: entry.name,
+        instanceId: entry.instanceId,
         ...(entry.partId ? { partId: entry.partId } : {}),
         x: roundOffset(placedBounds.minX),
         y: roundOffset(placedBounds.minY),
@@ -276,7 +317,6 @@ function exportRenderedAssemblyFlat(
       if (entry.partId) {
         namedTxTy.push({
           partId: entry.partId,
-          bounds: entry.bounds,
           x: placement.x,
           y: placement.y,
         });
@@ -285,14 +325,20 @@ function exportRenderedAssemblyFlat(
   } else {
     let cursorY = 0;
     for (const entry of solidEntries) {
+      const proj = cache.get(server, entry);
+      for (const w of proj.warnings) warnings.add(w);
+
       const width = entry.bounds.maxX - entry.bounds.minX;
       const height = entry.bounds.maxY - entry.bounds.minY;
       const tx = entry.flipForCut ? entry.bounds.maxX : -entry.bounds.minX;
       const ty = cursorY - entry.bounds.minY;
 
-      livePoses.push(
-        placementToPose(entry.inst.instanceId, { x: tx, y: ty, rotationDegrees: 0 }, entry.bounds, entry.flipForCut),
-      );
+      placementItems.push({
+        part: proj.parsed,
+        bounds: entry.bounds,
+        placement: { x: tx, y: ty, rotationDegrees: 0 },
+        flipForCut: entry.flipForCut,
+      });
 
       const placedBounds = exactPlacedBounds2D(entry.bounds, entry.flipForCut, tx, ty, 0);
       if (placedBounds.maxY > sheetTop) {
@@ -300,8 +346,8 @@ function exportRenderedAssemblyFlat(
       }
 
       panels.push({
-        name: entry.inst.name,
-        instanceId: entry.inst.instanceId,
+        name: entry.name,
+        instanceId: entry.instanceId,
         ...(entry.partId ? { partId: entry.partId } : {}),
         x: 0,
         y: roundOffset(cursorY),
@@ -313,7 +359,6 @@ function exportRenderedAssemblyFlat(
       if (entry.partId) {
         namedTxTy.push({
           partId: entry.partId,
-          bounds: entry.bounds,
           x: tx,
           y: ty,
         });
@@ -324,42 +369,40 @@ function exportRenderedAssemblyFlat(
   }
 
   for (const named of namedTxTy.sort((a, b) => a.partId.localeCompare(b.partId))) {
-    // FluidCAD SvgWriter writes (x, sheetTop - y). A panel-local point (x_local, y_local)
+    // SvgWriter writes (x, sheetTop - y). A panel-local point (x_local, y_local)
     // (or (-x_local, y_local) when flipped) maps to (±x_local + named.x, -y_local + (sheetTop - named.y)),
     // so the offset from panel-local SVG coordinates (±x_local, -y_local) is [named.x, sheetTop - named.y].
-    rawOffsets[named.partId] = [
-      roundOffset(named.x),
-      roundOffset(sheetTop - named.y),
-    ];
+    rawOffsets[named.partId] = [roundOffset(named.x), roundOffset(sheetTop - named.y)];
   }
 
-  const outcome = server.exportAssembly(
-    { format: 'svg', plane: 'top', svg: svgOpts },
-    livePoses,
-  );
-  if (!outcome || !outcome.ok) {
-    throw new Error(`FluidCAD SVG export failed: ${outcome?.reason ?? 'no assembly rendered'}`);
-  }
-
-  const rawSvg =
-    typeof outcome.data === 'string' ? outcome.data : Buffer.from(outcome.data).toString('utf8');
+  const rawSvg = composeSheetSvg(placementItems, { title, ...svgOpts });
   const hasOffsets = Object.keys(rawOffsets).length > 0;
   const svg = hasOffsets ? injectPanelOffsets(rawSvg, rawOffsets) : rawSvg;
+  const warningList = [...warnings];
 
   return {
     svg,
-    fileName: outcome.fileName,
+    fileName,
     panels,
     ...(hasOffsets ? { offsets: rawOffsets } : {}),
-    ...(outcome.warnings ? { warnings: outcome.warnings } : {}),
+    ...(warningList.length > 0 ? { warnings: warningList } : {}),
   };
 }
 
-/**
- * Evaluate a FluidCAD `.assembly.js` or `.part.js` entry file in `workspace`,
- * lay every panel instance flat on the XY plane, and export a 1:1 SVG drawing.
- */
-export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise<ExportFlatSvgResult> {
+interface PreparedExportOptions {
+  workspacePath: string;
+  entryPath: string;
+  pack: boolean;
+  spacing: number;
+  checkInterference: boolean;
+  interferenceTolerance: number;
+  svgOpts: { strokeWidth?: number; margin?: number };
+  baseTitle: string;
+}
+
+function validateCommonOptions(
+  options: ExportFlatSvgOptions,
+): PreparedExportOptions {
   const workspacePath = resolve(options.workspace ?? process.cwd());
   const entryPath = resolveEntry(workspacePath, options.entry);
 
@@ -386,156 +429,179 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
     ...(options.margin !== undefined ? { margin: options.margin } : {}),
   };
 
+  const baseTitle =
+    basename(entryPath)
+      .replace(/\.(fluid|assembly|part)\.js$/i, '')
+      .replace(/\.js$/i, '') || 'Drawing';
+
+  return {
+    workspacePath,
+    entryPath,
+    pack,
+    spacing,
+    checkInterference,
+    interferenceTolerance,
+    svgOpts,
+    baseTitle,
+  };
+}
+
+type PreparedModel =
+  | {
+      kind: 'assembly';
+      server: FluidCadServer;
+      solidEntries: SolidEntry[];
+      cache: PartProjectionCache;
+    }
+  | {
+      kind: 'bare-part';
+      server: FluidCadServer;
+      partName?: string;
+    };
+
+async function withPreparedModel<T>(
+  prepared: PreparedExportOptions,
+  fn: (model: PreparedModel) => T | Promise<T>,
+): Promise<T> {
   const host = new LocalSceneHost(undefined, { linkEngine: false });
   const server = new FluidCadServer(host);
   const sessionsToDestroy = new Set<string>();
 
   try {
-    await server.init(workspacePath);
+    await server.init(prepared.workspacePath);
     const missing = server.describeMissingEngine();
     if (missing) {
       throw new Error(missing);
     }
 
-    const renderEntry = async (ctx: {
-      flatExport: boolean;
-      unbend: boolean;
-      materialFilter?: string;
-    }) => {
-      let bendEncountered = false;
-      const rendered = await withFlatExportContext(ctx, async () => {
-        const result = assertRenderedOk(server, await server.processFile(entryPath, true));
-        bendEncountered = wasBendEncountered();
-        return result;
+    const renderEntry = async (unbend: boolean, onlyPartNames?: ReadonlySet<string>) => {
+      let bends: BendTracker = { encountered: false, partNames: new Set(), hasUnnamed: false };
+      const rendered = await withFlatExportContext(
+        { flatExport: true, unbend, onlyPartNames },
+        async () => {
+          const result = assertRenderedOk(server, await server.processFile(prepared.entryPath, true));
+          bends = getBendTracker();
+          return result;
+        },
+      );
+      if (server.getCurrentFileName()) {
+        sessionsToDestroy.add(server.getCurrentFileName());
+      }
+      return { rendered, bends };
+    };
+
+    const cache = new PartProjectionCache();
+    let rendered: SceneRenderedData;
+    let solidEntriesOverride: SolidEntry[] | null = null;
+
+    if (prepared.checkInterference) {
+      const checkPass = await renderEntry(false);
+      rendered = checkPass.rendered;
+      if (rendered.sceneKind === 'assembly') {
+        assertNoInterference(server, prepared.interferenceTolerance);
+      }
+      if (checkPass.bends.encountered) {
+        if (
+          rendered.sceneKind === 'assembly' &&
+          !checkPass.bends.hasUnnamed &&
+          checkPass.bends.partNames.size > 0
+        ) {
+          // Project all unbent parts directly from the check pass, then rebuild ONLY the bent
+          // part(s) flat so we don't pay for rebuilding every unbent panel a second time.
+          const allEntries = collectSolidEntries(server);
+          for (const entry of allEntries) {
+            if (!checkPass.bends.partNames.has(entry.partName)) {
+              cache.get(server, entry);
+            }
+          }
+          await renderEntry(true, checkPass.bends.partNames);
+          const unbentByInstanceId = new Map(
+            collectSolidEntries(server).map((e) => [e.instanceId, e]),
+          );
+          solidEntriesOverride = allEntries.map((entry) => {
+            if (!checkPass.bends.partNames.has(entry.partName)) {
+              return entry;
+            }
+            const unbent = unbentByInstanceId.get(entry.instanceId);
+            if (!unbent) {
+              throw new Error(`Failed to rebuild unbent geometry for "${entry.name}".`);
+            }
+            cache.get(server, unbent);
+            return unbent;
+          });
+        } else {
+          rendered = (await renderEntry(true)).rendered;
+        }
+      }
+    } else {
+      rendered = (await renderEntry(true)).rendered;
+    }
+
+    if (rendered.sceneKind === 'assembly') {
+      const solidEntries = solidEntriesOverride ?? collectSolidEntries(server);
+      return await fn({
+        kind: 'assembly',
+        server,
+        solidEntries,
+        cache,
+      });
+    }
+
+    // For a .part.js file exporting part() definitions, render through an in-memory assembly so
+    // instances carry material, partId, and flipForCut metadata consistently and can be packed
+    // or split by material with the exact same pipeline.
+    const partRows = rendered.result.filter(
+      (row: { type?: string; parentId?: string | null }) => row?.type === 'part' && !row.parentId,
+    );
+    const hasLasercutMetadata = (rendered.properties ?? []).some(
+      (p) =>
+        p.name === PART_ID_PROPERTY ||
+        p.name === FLIP_FOR_CUT_PROPERTY ||
+        p.name === MATERIAL_PROPERTY,
+    );
+    if (partRows.length >= 1) {
+      const virtualAsmPath = resolve(
+        dirname(prepared.entryPath),
+        '__fluidcad_lasercut_flat__.assembly.js',
+      );
+      const virtualCode = [
+        `import { insert } from 'fluidcad/core';`,
+        `import * as parts from ${JSON.stringify(prepared.entryPath)};`,
+        `for (const [k, v] of Object.entries(parts)) {`,
+        `  if (k !== 'default' && v && typeof v === 'object' && v.getType?.() === 'part-definition') {`,
+        `    insert(v).grounded();`,
+        `  }`,
+        `}`,
+      ].join('\n');
+
+      await withFlatExportContext({ flatExport: true, unbend: true }, async () => {
+        assertRenderedOk(server, await server.updateLiveCode(virtualAsmPath, virtualCode));
       });
       if (server.getCurrentFileName()) {
         sessionsToDestroy.add(server.getCurrentFileName());
       }
-      return { rendered, bendEncountered };
-    };
-
-    // When filtering by material with interference checking enabled, check the full bent 3D
-    // laser-cut assembly first so cross-material joints are verified and we fail fast before packing.
-    let interferenceChecked = !checkInterference;
-    if (checkInterference && options.material !== undefined) {
-      const { rendered: fullRendered } = await renderEntry({
-        flatExport: true,
-        unbend: false,
-      });
-      if (fullRendered.sceneKind === 'assembly') {
-        assertNoInterference(server, interferenceTolerance);
-      }
-      interferenceChecked = true;
-    }
-
-    const { rendered, bendEncountered } = await renderEntry({
-      flatExport: true,
-      unbend: true,
-      materialFilter: options.material,
-    });
-
-    if (rendered.sceneKind === 'assembly') {
-      if (!interferenceChecked && !bendEncountered) {
-        assertNoInterference(server, interferenceTolerance);
-        interferenceChecked = true;
-      }
-
-      const flatResult = exportRenderedAssemblyFlat(
-        server,
-        spacing,
-        pack,
-        svgOpts,
-        options.material,
-      );
-
-      // If the assembly contains lasercutBend() panels, verify interference against the bent 3D
-      // geometry so unbent flat strips do not produce false-positive collisions.
-      if (!interferenceChecked) {
-        await renderEntry({
-          flatExport: true,
-          unbend: false,
+      if (server.getRenderedInstances().length > 0) {
+        const solidEntries = collectSolidEntries(server);
+        return await fn({
+          kind: 'assembly',
+          server,
+          solidEntries,
+          cache: new PartProjectionCache(),
         });
-        assertNoInterference(server, interferenceTolerance);
       }
-
-      return flatResult;
+      if (hasLasercutMetadata) {
+        throw new Error(
+          'Export your part() definition (e.g. `export const panel = part(...)`) to use material, partId, or flipForCut in a .part.js file.',
+        );
+      }
+      await renderEntry(true);
     }
 
-    // For a .part.js file exporting multiple part() definitions (or a single part with pack,
-    // partId, or flipForCut), render through an in-memory assembly so instances can be laid out,
-    // packed, flipped, and tagged with lasercut-panel-offsets consistently.
-    return await withFlatExportContext(
-      { flatExport: true, unbend: true, materialFilter: options.material },
-      async () => {
-        const partRows = rendered.result.filter(
-          (row: { type?: string; parentId?: string | null }) => row?.type === 'part' && !row.parentId,
-        );
-        const hasLasercutMetadata = (rendered.properties ?? []).some(
-          (p) => p.name === PART_ID_PROPERTY || p.name === FLIP_FOR_CUT_PROPERTY,
-        );
-        if (partRows.length > 1 || (partRows.length === 1 && (pack || hasLasercutMetadata))) {
-          const virtualAsmPath = resolve(dirname(entryPath), '__fluidcad_lasercut_flat__.assembly.js');
-          const virtualCode = [
-            `import { insert } from 'fluidcad/core';`,
-            `import * as parts from ${JSON.stringify(entryPath)};`,
-            `for (const [k, v] of Object.entries(parts)) {`,
-            `  if (k !== 'default' && v && typeof v === 'object' && v.getType?.() === 'part-definition') {`,
-            `    insert(v).grounded();`,
-            `  }`,
-            `}`,
-          ].join('\n');
-
-          assertRenderedOk(server, await server.updateLiveCode(virtualAsmPath, virtualCode));
-          if (server.getCurrentFileName()) {
-            sessionsToDestroy.add(server.getCurrentFileName());
-          }
-          if (server.getRenderedInstances().length > 0) {
-            return exportRenderedAssemblyFlat(server, spacing, pack, svgOpts, options.material);
-          }
-          if (hasLasercutMetadata) {
-            throw new Error(
-              'Export your part() definition (e.g. `export const panel = part(...)`) to use partId or flipForCut in a .part.js file.',
-            );
-          }
-          assertRenderedOk(server, await server.processFile(entryPath, true));
-        }
-
-        const shapeIds = (server.getShapesList()?.shapes ?? [])
-          .filter((s) => s.kind === 'solid')
-          .map((s) => s.shapeId);
-        if (shapeIds.length === 0) {
-          if (options.material !== undefined) {
-            throw new Error(`No panels matched material "${options.material}".`);
-          }
-          throw new Error('The model has no solid panels to export.');
-        }
-
-        const exported = server.exportShapes('all', { format: 'svg', plane: 'top', svg: svgOpts });
-        if (!exported || 'reason' in exported) {
-          throw new Error(`FluidCAD SVG export failed: ${exported?.reason ?? 'no shapes rendered'}`);
-        }
-
-        const bounds = measureShapeBounds(server, shapeIds);
-        const panels: PanelPlacement[] = bounds
-          ? [
-              {
-                name: partRows[0]?.name ?? exported.fileName,
-                x: bounds.minX,
-                y: bounds.minY,
-                width: bounds.maxX - bounds.minX,
-                height: bounds.maxY - bounds.minY,
-              },
-            ]
-          : [];
-
-        return {
-          svg: typeof exported.data === 'string' ? exported.data : Buffer.from(exported.data).toString('utf8'),
-          fileName: exported.fileName,
-          panels,
-          ...(exported.warnings ? { warnings: exported.warnings } : {}),
-        };
-      },
-    );
+    return await fn({
+      kind: 'bare-part',
+      server,
+      partName: partRows[0]?.name,
+    });
   } finally {
     for (const session of sessionsToDestroy) {
       server.destroySession(session);
@@ -543,4 +609,133 @@ export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise
     server.closeCurrentFile();
     await host.server?.close();
   }
+}
+
+function exportBarePart(
+  server: FluidCadServer,
+  svgOpts: { strokeWidth?: number; margin?: number },
+  partName?: string,
+): ExportFlatSvgResult {
+  const shapeIds = (server.getShapesList()?.shapes ?? [])
+    .filter((s) => s.kind === 'solid')
+    .map((s) => s.shapeId);
+  if (shapeIds.length === 0) {
+    throw new Error('The model has no solid panels to export.');
+  }
+
+  const exported = server.exportShapes('all', { format: 'svg', plane: 'top', svg: svgOpts });
+  if (!exported || 'reason' in exported) {
+    throw new Error(`FluidCAD SVG export failed: ${exported?.reason ?? 'no shapes rendered'}`);
+  }
+
+  const bounds = measureShapeBounds(server, shapeIds);
+  const panels: PanelPlacement[] = bounds
+    ? [
+        {
+          name: partName ?? exported.fileName,
+          x: bounds.minX,
+          y: bounds.minY,
+          width: bounds.maxX - bounds.minX,
+          height: bounds.maxY - bounds.minY,
+        },
+      ]
+    : [];
+
+  return {
+    svg: typeof exported.data === 'string' ? exported.data : Buffer.from(exported.data).toString('utf8'),
+    fileName: exported.fileName,
+    panels,
+    ...(exported.warnings ? { warnings: exported.warnings } : {}),
+  };
+}
+
+/**
+ * Evaluate a FluidCAD `.assembly.js` or `.part.js` entry file in `workspace`,
+ * verify 3D assembly clearances (unless `checkInterference` is false),
+ * lay every matching panel instance flat on the XY plane, and export a 1:1 SVG drawing.
+ */
+export async function exportFlatSvg(options: ExportFlatSvgOptions = {}): Promise<ExportFlatSvgResult> {
+  const prepared = validateCommonOptions(options);
+
+  return withPreparedModel(prepared, (model) => {
+    if (model.kind === 'bare-part') {
+      return exportBarePart(model.server, prepared.svgOpts, model.partName);
+    }
+
+    if (model.solidEntries.length === 0) {
+      throw new Error('The assembly has no solid panels to export.');
+    }
+
+    return composeSheetFromEntries(
+      model.server,
+      model.cache,
+      model.solidEntries,
+      prepared.spacing,
+      prepared.pack,
+      prepared.svgOpts,
+      prepared.baseTitle,
+      `${prepared.baseTitle}-top.svg`,
+    );
+  });
+}
+
+/**
+ * Render a FluidCAD `.assembly.js` or `.part.js` entry file **once**, verify 3D assembly
+ * clearances once, and export one flat (or packed) 1:1 SVG sheet per `material` tag.
+ */
+export async function exportFlatSvgsByMaterial(
+  options: ExportFlatSvgsByMaterialOptions = {},
+): Promise<ExportFlatSvgsByMaterialResult> {
+  const prepared = validateCommonOptions(options);
+
+  return withPreparedModel(prepared, (model) => {
+    if (model.kind === 'bare-part') {
+      const single = exportBarePart(model.server, prepared.svgOpts, model.partName);
+      return {
+        sheets: { default: single },
+        ...(single.warnings ? { warnings: single.warnings } : {}),
+      };
+    }
+
+    if (model.solidEntries.length === 0) {
+      throw new Error('The assembly has no solid panels to export.');
+    }
+
+    const groups = new Map<string, SolidEntry[]>();
+    for (const entry of model.solidEntries) {
+      const mat = entry.material ?? 'default';
+      let list = groups.get(mat);
+      if (!list) {
+        list = [];
+        groups.set(mat, list);
+      }
+      list.push(entry);
+    }
+
+    const sheets: Record<string, ExportFlatSvgResult> = {};
+    const allWarnings = new Set<string>();
+
+    for (const [mat, entries] of groups) {
+      const sheet = composeSheetFromEntries(
+        model.server,
+        model.cache,
+        entries,
+        prepared.spacing,
+        prepared.pack,
+        prepared.svgOpts,
+        `${prepared.baseTitle} (${mat})`,
+        `${prepared.baseTitle}-${mat}-top.svg`,
+      );
+      sheets[mat] = sheet;
+      for (const w of sheet.warnings ?? []) {
+        allWarnings.add(w);
+      }
+    }
+
+    const warningList = [...allWarnings];
+    return {
+      sheets,
+      ...(warningList.length > 0 ? { warnings: warningList } : {}),
+    };
+  });
 }

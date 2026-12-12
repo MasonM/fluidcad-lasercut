@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
   exportFlatSvg,
+  exportFlatSvgsByMaterial,
   lasercutBend,
   lasercutoutSquare,
+  readPanelOffsets,
   readSvgSubpaths,
 } from '../dist/index.js';
 import { parseCliArgs } from '../dist/cli.js';
@@ -89,7 +92,7 @@ describe('noJointPoints, livingHinges, and lasercutBend (OCCT)', () => {
   });
 });
 
-describe('material filtering, unbent export & readSvgSubpaths', () => {
+describe('multi-material export, interference check, unbent export & readSvgSubpaths', () => {
   let tempDir;
 
   before(() => {
@@ -101,15 +104,13 @@ describe('material filtering, unbent export & readSvgSubpaths', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('parses -m/--material and interference check CLI flags', () => {
+  it('parses interference check CLI flags', () => {
     const parsed = parseCliArgs([
       '-e', 'model.assembly.js',
       '--pack',
-      '-m', 'thin',
       '--interference-tolerance', '0.05',
       '--no-interference-check',
     ]);
-    assert.equal(parsed.material, 'thin');
     assert.equal(parsed.pack, true);
     assert.equal(parsed.interferenceTolerance, 0.05);
     assert.equal(parsed.checkInterference, false);
@@ -148,12 +149,11 @@ export const main = assembly('Main', () => {
       /overlapping geometry[\s\S]*Panel A <-> Panel B/i,
     );
 
-    // Fails even when exporting a single material (cross-material clash detected)
+    // Fails in multi-material export as well (cross-material clash detected)
     await assert.rejects(
-      exportFlatSvg({
+      exportFlatSvgsByMaterial({
         workspace: resolve(ROOT, 'examples'),
         entry: asmPath,
-        material: 'thin',
       }),
       /overlapping geometry[\s\S]*Panel A <-> Panel B/i,
     );
@@ -225,7 +225,7 @@ export const main = assembly('Main', () => {
     assert.equal(res.panels.length, 2);
   });
 
-  it('exports only matching material, unbends lasercutBend, and extracts subpaths', async () => {
+  it('splits sheets by material, unbends lasercutBend, and extracts subpaths', async () => {
     const asmPath = resolve(tempDir, 'multi-sheet.assembly.js');
     writeFileSync(
       asmPath,
@@ -262,33 +262,24 @@ export const main = assembly('Main', () => {
 `,
     );
 
-    const thinExport = await exportFlatSvg({
+    const { sheets } = await exportFlatSvgsByMaterial({
       workspace: resolve(ROOT, 'examples'),
       entry: asmPath,
       pack: true,
-      material: 'thin',
       margin: 0,
     });
-    assert.equal(thinExport.panels.length, 1);
+    assert.deepEqual(Object.keys(sheets).sort(), ['thick', 'thin']);
+    assert.equal(sheets.thin.panels.length, 1);
     // Unbent developed length must match 70 mm (not bent length)
-    assertClose(Math.max(thinExport.panels[0].width, thinExport.panels[0].height), 70, 0.05);
-    const thinSubpaths = readSvgSubpaths(thinExport.svg);
-    assert.equal(thinSubpaths.length, 1);
+    assertClose(Math.max(sheets.thin.panels[0].width, sheets.thin.panels[0].height), 70, 0.05);
+    assert.equal(readSvgSubpaths(sheets.thin.svg).length, 1);
 
-    const thickExport = await exportFlatSvg({
-      workspace: resolve(ROOT, 'examples'),
-      entry: asmPath,
-      pack: true,
-      material: 'thick',
-      margin: 0,
-    });
-    assert.equal(thickExport.panels.length, 1);
+    assert.equal(sheets.thick.panels.length, 1);
     // Outer rectangle + circular hole -> 2 closed subpaths
-    const thickSubpaths = readSvgSubpaths(thickExport.svg);
-    assert.equal(thickSubpaths.length, 2);
+    assert.equal(readSvgSubpaths(sheets.thick.svg).length, 2);
   });
 
-  it('filters panels by material even when two materials share the same thickness', async () => {
+  it('splits sheets by material even when two materials share the same thickness', async () => {
     const asmPath = resolve(tempDir, 'materials.assembly.js');
     writeFileSync(
       asmPath,
@@ -311,14 +302,85 @@ export const main = assembly('Main', () => {
 `,
     );
 
-    const res = await exportFlatSvg({
+    const { sheets } = await exportFlatSvgsByMaterial({
       workspace: resolve(ROOT, 'examples'),
       entry: asmPath,
-      material: 'felt',
       margin: 0,
     });
-    assert.equal(res.panels.length, 1);
-    assertClose(res.panels[0].width, 30, 0.05);
-    assertClose(res.panels[0].height, 15, 0.05);
+    assert.deepEqual(Object.keys(sheets).sort(), ['felt', 'plywood']);
+    assert.equal(sheets.felt.panels.length, 1);
+    assertClose(sheets.felt.panels[0].width, 30, 0.05);
+    assertClose(sheets.felt.panels[0].height, 15, 0.05);
+    assert.equal(sheets.plywood.panels.length, 1);
+    assertClose(sheets.plywood.panels[0].width, 50, 0.05);
+  });
+
+  it('exports multiple materials in a single render via exportFlatSvgsByMaterial and CLI {material} template', async () => {
+    const asmPath = resolve(tempDir, 'split-materials.assembly.js');
+    writeFileSync(
+      asmPath,
+      `
+import { assembly, insert, part } from 'fluidcad/core';
+import { lasercutoutSquare } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
+
+export const thinA = part('Thin A', () => {
+  lasercutoutSquare({
+    thickness: 3,
+    material: 'thin',
+    partId: 'thin_a',
+    flipForCut: true,
+    x: 50,
+    y: 20,
+    circlesRemove: [{ radius: 4, x: 10, y: 10 }],
+  });
+});
+
+export const thinB = part('Thin B', () => {
+  lasercutoutSquare({ thickness: 3, material: 'thin', x: 30, y: 15 });
+});
+
+export const thickA = part('Thick A', () => {
+  lasercutoutSquare({ thickness: 9, material: 'thick', x: 40, y: 25 });
+});
+
+export const main = assembly('Main', () => {
+  insert(thinA).grounded();
+  insert(thinB).translate(0, 30, 0).grounded();
+  insert(thickA).translate(60, 0, 0).grounded();
+});
+`,
+    );
+
+    const multi = await exportFlatSvgsByMaterial({
+      workspace: resolve(ROOT, 'examples'),
+      entry: asmPath,
+      pack: true,
+      margin: 0,
+    });
+    assert.deepEqual(Object.keys(multi.sheets).sort(), ['thick', 'thin']);
+    assert.equal(multi.sheets.thin.panels.length, 2);
+    assert.equal(multi.sheets.thick.panels.length, 1);
+    assert.ok(readPanelOffsets(multi.sheets.thin.svg)?.thin_a);
+    // Thin sheet has 2 outer rectangles + 1 circular hole = 3 closed contours
+    assert.equal(readSvgSubpaths(multi.sheets.thin.svg).length, 3);
+
+    // Also test CLI with {material} output template
+    const outTemplate = resolve(tempDir, 'cli_{material}.svg');
+    execFileSync(
+      process.execPath,
+      [
+        resolve(ROOT, 'dist', 'cli.js'),
+        '-w', resolve(ROOT, 'examples'),
+        '-e', asmPath,
+        '--pack',
+        '-o', outTemplate,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.ok(existsSync(resolve(tempDir, 'cli_thin.svg')));
+    assert.ok(existsSync(resolve(tempDir, 'cli_thick.svg')));
+    const thinCliSvg = readFileSync(resolve(tempDir, 'cli_thin.svg'), 'utf8');
+    assert.ok(readPanelOffsets(thinCliSvg)?.thin_a);
+    assert.equal(readSvgSubpaths(thinCliSvg).length, 3);
   });
 });

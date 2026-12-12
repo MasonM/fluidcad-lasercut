@@ -136,7 +136,7 @@ export interface LasercutoutFeatures {
   svgCutouts?: readonly SvgCutout[];
   /** Optional CSS color string applied to the panel solid in 3D preview. */
   color?: string;
-  /** Optional material/sheet tag (e.g. `'thin'`, `'acrylic'`) for filtering with `--material`. */
+  /** Optional material/sheet tag (e.g. `'thin'`, `'acrylic'`) for splitting sheets with `{material}` / `exportFlatSvgsByMaterial()`. */
   material?: string;
   /**
    * Unique panel identifier (`[A-Za-z0-9_-]+`) for artwork registration when packing.
@@ -196,8 +196,6 @@ export interface ExportFlatSvgOptions {
   strokeWidth?: number;
   /** SVG page margin in mm. Defaults to 5. */
   margin?: number;
-  /** If set, export only panels tagged with this `material` name. */
-  material?: string;
   /**
    * Check 3D assembly panels for geometric overlap before exporting and fail if any pair clashes.
    * Defaults to `true`. Only applies to `.assembly.js` scenes.
@@ -228,5 +226,13 @@ export interface ExportFlatSvgResult {
   panels: PanelPlacement[];
   /** Translations `[dx, dy]` from panel-local (already flipped) SVG coordinates for named `partId` panels. */
   offsets?: Record<string, [number, number]>;
+  warnings?: string[];
+}
+
+export type ExportFlatSvgsByMaterialOptions = ExportFlatSvgOptions;
+
+export interface ExportFlatSvgsByMaterialResult {
+  /** One flat SVG export result per material name (untagged panels use `'default'`). */
+  sheets: Record<string, ExportFlatSvgResult>;
   warnings?: string[];
 }

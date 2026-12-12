@@ -3,7 +3,12 @@ import { existsSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { DEFAULT_INTERFERENCE_TOLERANCE, exportFlatSvg, resolveEntry } from './export-svg.js';
+import {
+  DEFAULT_INTERFERENCE_TOLERANCE,
+  exportFlatSvg,
+  exportFlatSvgsByMaterial,
+  resolveEntry,
+} from './export-svg.js';
 import { DEFAULT_PACK_SPACING, MIN_PACK_SPACING } from './pack.js';
 
 export const USAGE = `Usage: fluidcad-lasercut [options]
@@ -11,12 +16,12 @@ export const USAGE = `Usage: fluidcad-lasercut [options]
 Export a FluidCAD assembly (.assembly.js) or part (.part.js) as a flat 1:1 SVG for laser cutting.
 
 Options:
-  -w, --workspace <path>    Workspace directory (defaults to cwd)
-  -e, --entry <file>        Entry model file: .part.js, .assembly.js or .fluid.js (auto-detected if only one exists)
-  -o, --out <path>          Output file (defaults to <entry>-flat.svg in the current directory)
-  -p, --pack                Nest panels tightly onto a compact sheet (allows rotation for unnamed panels)
-  -m, --material <name>     Export only panels tagged with this material name
-  --spacing <mm>            Gap between panels in mm (default: 5, or ${DEFAULT_PACK_SPACING} with --pack; min ${MIN_PACK_SPACING} with --pack)
+  -w, --workspace <path>            Workspace directory (defaults to cwd)
+  -e, --entry <file>                Entry model file: .part.js, .assembly.js or .fluid.js (auto-detected if only one exists)
+  -o, --out <path>                  Output file (defaults to <entry>-flat.svg in the current directory;
+                                    include {material} in the filename to split all materials in one render)
+  -p, --pack                        Nest panels tightly onto a compact sheet (allows rotation for unnamed panels)
+  --spacing <mm>                    Gap between panels in mm (default: 5, or ${DEFAULT_PACK_SPACING} with --pack; min ${MIN_PACK_SPACING} with --pack)
   --stroke-width <mm>               Stroke width of visible edges in mm (default: 0.25)
   --margin <mm>                     Blank margin around the drawing in mm (default: 5)
   --interference-tolerance <mm3>    Minimum overlap volume in mm³ treated as a clash (default: ${DEFAULT_INTERFERENCE_TOLERANCE})
@@ -30,7 +35,6 @@ export interface ParsedCliOptions {
   entry?: string;
   out?: string;
   pack?: boolean;
-  material?: string;
   spacing?: number;
   strokeWidth?: number;
   margin?: number;
@@ -68,7 +72,6 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
       entry: { type: 'string', short: 'e' },
       out: { type: 'string', short: 'o' },
       pack: { type: 'boolean', short: 'p', default: false },
-      material: { type: 'string', short: 'm' },
       spacing: { type: 'string' },
       'stroke-width': { type: 'string' },
       margin: { type: 'string' },
@@ -95,7 +98,6 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
     );
   }
 
-  const material = values.material?.trim() || undefined;
   const interferenceTolerance = parseLength(
     values['interference-tolerance'],
     '--interference-tolerance',
@@ -108,7 +110,6 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
     entry: values.entry,
     out: values.out,
     pack: values.pack,
-    ...(material !== undefined ? { material } : {}),
     spacing,
     strokeWidth: parseLength(values['stroke-width'], '--stroke-width', false),
     margin: parseLength(values.margin, '--margin', true),
@@ -126,6 +127,40 @@ export async function runCli(argv: readonly string[]): Promise<void> {
 
   const workspace = resolve(opts.workspace ?? process.cwd());
   const entryPath = resolveEntry(workspace, opts.entry);
+
+  if (opts.out?.includes('{material}')) {
+    const templatePath = resolve(opts.out);
+    const result = await exportFlatSvgsByMaterial({
+      workspace,
+      entry: entryPath,
+      pack: opts.pack,
+      spacing: opts.spacing,
+      strokeWidth: opts.strokeWidth,
+      margin: opts.margin,
+      checkInterference: opts.checkInterference,
+      interferenceTolerance: opts.interferenceTolerance,
+    });
+
+    for (const [mat, sheet] of Object.entries(result.sheets)) {
+      if (mat.includes('/') || mat.includes('\\') || mat === '..' || mat === '.') {
+        throw new Error(`Unsafe material name "${mat}" for --out template "${opts.out}".`);
+      }
+      const outPath = templatePath.replaceAll('{material}', mat);
+      const outDir = dirname(outPath);
+      if (!existsSync(outDir)) {
+        throw new Error(`Output directory does not exist: ${outDir}`);
+      }
+      writeFileSync(outPath, sheet.svg, 'utf8');
+      console.log(
+        `Wrote ${outPath} (${sheet.panels.length} panel${sheet.panels.length === 1 ? '' : 's'})`,
+      );
+    }
+    for (const warning of result.warnings ?? []) {
+      console.warn(`Warning: ${warning}`);
+    }
+    return;
+  }
+
   const outPath = opts.out
     ? resolve(opts.out)
     : resolve(process.cwd(), `${modelName(entryPath)}-flat.svg`);
@@ -139,7 +174,6 @@ export async function runCli(argv: readonly string[]): Promise<void> {
     workspace,
     entry: entryPath,
     pack: opts.pack,
-    material: opts.material,
     spacing: opts.spacing,
     strokeWidth: opts.strokeWidth,
     margin: opts.margin,

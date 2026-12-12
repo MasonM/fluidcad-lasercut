@@ -340,9 +340,8 @@ CLI options (matching FluidCAD's CLI conventions):
 
 - `-w, --workspace <path>` — Workspace directory (defaults to cwd)
 - `-e, --entry <file>` — Entry model file: `.part.js`, `.assembly.js`, or `.fluid.js` (auto-detected if only one exists in the workspace)
-- `-o, --out <path>` — Output SVG file path (default: `<entry>-flat.svg` in the current directory)
+- `-o, --out <path>` — Output SVG file path (default: `<entry>-flat.svg` in the current directory). Include `{material}` (e.g. `-o 'sheets_{material}.svg'`) to render once and write one packed/flat SVG per `material` tag.
 - `-p, --pack` — Nest panels tightly onto a compact sheet (rotates unnamed panels and interlocks concave outlines)
-- `-m, --material <name>` — Export only panels tagged with this `material` name
 - `--spacing <mm>` — Gap between panels in mm (default: `5`, or `2` with `--pack`; minimum `1` with `--pack`)
 - `--stroke-width <mm>` — Stroke width of visible edges in mm (default: `0.25`)
 - `--margin <mm>` — Blank margin around the drawing in mm (default: `5`)
@@ -382,11 +381,12 @@ console.log(readPanelOffsets(svg)); // { faceplate: [dx, dy] }
 
 ## API Reference
 
-- **`lasercutout(options)`** — Extrude a 2D `points` polygon by `thickness` in the XY plane with optional `noJointPoints`, `simpleTabs`, `simpleTabHoles`, `fingerJoints`, `circlesAdd`, `circlesRemove`, `slits`, `livingHinges`, `cutouts`, `svgCutouts`, `color`, `material`, `partId`, and `flipForCut`. Returns the resulting FluidCAD `ISceneObject` (or `null` when excluded by an active `--material` export filter).
+- **`lasercutout(options)`** — Extrude a 2D `points` polygon by `thickness` in the XY plane with optional `noJointPoints`, `simpleTabs`, `simpleTabHoles`, `fingerJoints`, `circlesAdd`, `circlesRemove`, `slits`, `livingHinges`, `cutouts`, `svgCutouts`, `color`, `material`, `partId`, and `flipForCut`. Returns the resulting FluidCAD `ISceneObject`.
 - **`lasercutoutSquare(options)`** — Rectangular convenience wrapper taking `{ thickness, x, y, ... }`.
 - **`lasercutBend(body, options)`** — Faceted 3D preview bend about local Y for a living-hinge panel; automatically stays flat during `exportFlatSvg()`.
 - **`lasercutoutBox(options)`** — Returns a FluidCAD `Assembly` for a 3-, 4-, 5-, or 6-sided finger-jointed box with outer dimensions `x × y × z` and optional per-side `sideOptions` (`bottom`, `top`, `front`, `back`, `left`, `right`).
-- **`exportFlatSvg(options)`** — Loads the project's `init.js`, renders an `.assembly.js` or `.part.js` entry file (with optional `material` filter), verifies that 3D assembly panels do not overlap above `interferenceTolerance` (default `0.01` mm³; disable with `checkInterference: false`), lays all panel instances flat on XY (optionally packed with `pack: true`), and returns `{ svg, fileName, panels, offsets, warnings }`.
+- **`exportFlatSvg(options)`** — Loads the project's `init.js`, renders an `.assembly.js` or `.part.js` entry file, verifies that 3D assembly panels do not overlap above `interferenceTolerance` (default `0.01` mm³; disable with `checkInterference: false`), lays all panel instances flat on XY (optionally packed with `pack: true`), and returns `{ svg, fileName, panels, offsets, warnings }`.
+- **`exportFlatSvgsByMaterial(options)`** — Renders the entry file once, checks 3D assembly interference once, and exports one flat/packed SVG sheet per `material` tag (`{ sheets, warnings }`).
 - **`readPanelOffsets(svg)`** — Parses `<metadata id="lasercut-panel-offsets">` from an exported SVG and returns `Record<string, [number, number]>` mapping each `partId` from panel-local SVG coordinates `(±x, -y)` to the packed sheet.
 - **`readSvgSubpaths(svg, options?)`** — Extracts all closed 2D contours from an exported SVG (sampling circles, ellipses, arcs, and Béziers).
 

@@ -3,7 +3,7 @@ import { getSceneManager } from 'fluidcad';
 import { color as applyColor, extrude, fuse, property, sketch, subtract } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
-import { matchesMaterialFilter } from './context.js';
+import { shouldBuildPart } from './context.js';
 import {
   boundsOfPoints,
   directionToAngle,
@@ -121,7 +121,6 @@ function cutLivingHinge(
 /**
  * Create a laser-cut panel from a 2D polygon outline in the XY plane (extruded along +Z by `thickness`).
  * Call this inside a FluidCAD `part(...)` body.
- * Returns `null` when an active `exportFlatSvg({ material })` filter excludes this panel.
  */
 export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
   const {
@@ -157,15 +156,16 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
     validateLivingHinge(hinge, thickness);
   }
 
-  // Skip building geometry entirely when an export material filter excludes this sheet.
-  if (!matchesMaterialFilter(material)) {
-    return null;
-  }
-
   // Publish lasercut metadata on the enclosing FluidCAD part() when inside one so
   // assembly instances carry material, partId, and flipForCut natively through instance.properties.
   const sceneManager = getSceneManager();
-  const activePart = sceneManager?.currentScene?.getActivePart?.() ?? null;
+  const activePart = sceneManager?.currentScene?.getActivePart?.() as {
+    partName?: string;
+    sourceLocation?: { filePath?: string };
+  } | null;
+  if (!shouldBuildPart(activePart?.partName)) {
+    return null;
+  }
   if (activePart) {
     if (material) {
       property('Lasercut Material', MATERIAL_PROPERTY, material);
