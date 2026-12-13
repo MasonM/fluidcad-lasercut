@@ -1,18 +1,25 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { exportFlatSvg, OFFSET_METADATA_ID, readPanelOffsets } from '../dist/index.js';
+import { insert, part } from 'fluidcad/core';
+import {
+  lasercutout,
+  lasercutoutBox,
+  lasercutoutSquare,
+  OFFSET_METADATA_ID,
+  processFlatSvg,
+  readPanelOffsets,
+} from '../dist/index.js';
 import {
   exactPlacedBounds2D,
   extractExteriorPolygon,
   injectPanelOffsets,
   nestPanels,
-  placementToPose,
 } from '../dist/pack.js';
-import { assertClose } from './setup.mjs';
+import { assertClose, exportCurrentFlatSvg, setupOC } from './setup.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
@@ -48,8 +55,6 @@ function boxesOverlap(a, b, tol = 1e-6) {
 describe('packing & SVG metadata (pure)', () => {
   describe('extractExteriorPolygon', () => {
     it('picks the largest exterior ring, ignores inner holes, and un-flips Y to model space', () => {
-      // Model: 40x30 rect at [0..40, 0..30] with a 10x10 square hole and a circle hole.
-      // FluidCAD SvgWriter writes y_svg = top - y_model (top = 30).
       const svg = `<?xml version="1.0"?>
 <svg viewBox="-5 -5 50 40">
   <g id="visible">
@@ -60,7 +65,7 @@ describe('packing & SVG metadata (pure)', () => {
 </svg>`;
       const poly = extractExteriorPolygon(svg, { minX: 0, minY: 0, maxX: 40, maxY: 30 });
       assert.equal(poly.length, 4);
-      assertClose(polygonArea(poly), 1200, 1e-6); // CCW positive area
+      assertClose(polygonArea(poly), 1200, 1e-6);
       assertClose(Math.min(...poly.map((p) => p.y)), 0);
       assertClose(Math.max(...poly.map((p) => p.y)), 30);
     });
@@ -71,7 +76,6 @@ describe('packing & SVG metadata (pure)', () => {
       assert.ok(circlePoly.length >= 16);
       assertClose(polygonArea(circlePoly), Math.PI * 100, 3);
 
-      // Semicircle arch on top of a 20x10 rectangle
       const arcSvg = `<svg><g id="visible"><path d="M 0 20 L 20 20 L 20 10 A 10 10 0 0 0 0 10 Z"/></g></svg>`;
       const arcPoly = extractExteriorPolygon(arcSvg, { minX: 0, minY: 0, maxX: 20, maxY: 20 });
       assertClose(polygonArea(arcPoly), 200 + 0.5 * Math.PI * 100, 3);
@@ -93,7 +97,7 @@ describe('packing & SVG metadata (pure)', () => {
       { x: 20, y: 60 },
       { x: 0, y: 60 },
     ];
-    const lBounds = { minX: 0, minY: 0, minZ: 0, maxX: 60, maxY: 60, maxZ: 3 };
+    const lBounds = { minX: 0, minY: 0, maxX: 60, maxY: 60 };
 
     it('rejects spacing below 1 mm and empty panel lists', () => {
       assert.throws(() => nestPanels([], 2), /empty/i);
@@ -118,8 +122,6 @@ describe('packing & SVG metadata (pure)', () => {
 
       assert.equal(result.placements.length, 2);
       const sheetArea = result.sheetBounds.maxX * result.sheetBounds.maxY;
-      // Bounding boxes side-by-side would be at least (60 + 2 + 60) * 60 = 7320 mm^2.
-      // Interlocked L-shapes fit inside ~82 x 60 = 4920 mm^2.
       assert.ok(sheetArea < 6200, `Expected interlocked area < 6200, got ${sheetArea}`);
     });
 
@@ -130,7 +132,7 @@ describe('packing & SVG metadata (pure)', () => {
         { x: 25, y: 25 },
         { x: 0, y: 25 },
       ];
-      const smallBounds = { minX: 0, minY: 0, minZ: 0, maxX: 25, maxY: 25, maxZ: 3 };
+      const smallBounds = { minX: 0, minY: 0, maxX: 25, maxY: 25 };
 
       const result = nestPanels(
         [
@@ -141,8 +143,6 @@ describe('packing & SVG metadata (pure)', () => {
       );
 
       assert.equal(result.placements[0].rotationDegrees, 0);
-      // Even though the 25x25 square would easily fit inside the 40x40 notch of the L-shape,
-      // the L-shape has fixedOrientation=true so its full 60x60 bounding box must remain clear.
       assert.equal(
         boxesOverlap(result.placements[0].placedBounds, result.placements[1].placedBounds),
         false,
@@ -151,8 +151,8 @@ describe('packing & SVG metadata (pure)', () => {
     });
   });
 
-  describe('exactPlacedBounds2D & placementToPose', () => {
-    const b = { minX: 0, minY: 0, minZ: 0, maxX: 40, maxY: 20, maxZ: 3 };
+  describe('exactPlacedBounds2D', () => {
+    const b = { minX: 0, minY: 0, maxX: 40, maxY: 20 };
 
     it('computes exact bounds across 0/90/180/270 rotations and flipForCut', () => {
       assert.deepEqual(exactPlacedBounds2D(b, false, 10, 5, 0), { minX: 10, maxX: 50, minY: 5, maxY: 25 });
@@ -160,17 +160,6 @@ describe('packing & SVG metadata (pure)', () => {
       assert.deepEqual(exactPlacedBounds2D(b, false, 40, 20, 180), { minX: 0, maxX: 40, minY: 0, maxY: 20 });
       assert.deepEqual(exactPlacedBounds2D(b, false, 0, 40, 270), { minX: 0, maxX: 20, minY: 0, maxY: 40 });
       assert.deepEqual(exactPlacedBounds2D(b, true, 40, 0, 0), { minX: 0, maxX: 40, minY: 0, maxY: 20 });
-    });
-
-    it('produces valid unit quaternions for both normal and flipForCut poses', () => {
-      for (const flip of [false, true]) {
-        for (const rot of [0, 90, 180, 270]) {
-          const pose = placementToPose('inst-1', { x: 10, y: 20, rotationDegrees: rot }, b, flip);
-          const q = pose.quaternion;
-          assertClose(Math.hypot(q.x, q.y, q.z, q.w), 1, 1e-9);
-          assertClose(pose.position.z, flip ? b.maxZ : -b.minZ, 1e-9);
-        }
-      }
     });
   });
 
@@ -185,7 +174,6 @@ describe('packing & SVG metadata (pure)', () => {
         a_panel: [5, 10.25],
       });
       assert.ok(withMeta.includes(`<metadata id="${OFFSET_METADATA_ID}">`));
-      // Keys must be serialized in sorted order.
       assert.ok(withMeta.indexOf('a_panel') < withMeta.indexOf('z_panel'));
       assert.deepEqual(readPanelOffsets(withMeta), {
         a_panel: [5, 10.25],
@@ -196,31 +184,48 @@ describe('packing & SVG metadata (pure)', () => {
 });
 
 describe('packing, partId & flipForCut integration', () => {
+  setupOC({ assembly: true });
+
   let tempDir;
 
   before(() => {
     tempDir = mkdtempSync(resolve(tmpdir(), 'fluidcad-lasercut-pack-'));
-    symlinkSync(resolve(ROOT, 'node_modules'), resolve(tempDir, 'node_modules'));
   });
 
   after(() => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('packs the example assembly into significantly less sheet area than stacked layout', async () => {
-    const stacked = await exportFlatSvg({
-      workspace: resolve(ROOT, 'examples'),
-      entry: 'stand.assembly.js',
-      spacing: 2,
-      margin: 0,
+  it('packs a stand assembly into significantly less sheet area than stacked layout and works via CLI -p', () => {
+    const support = part('Support Panel', () => {
+      lasercutoutSquare({
+        thickness: 3.1,
+        x: 100,
+        y: 75,
+        circlesRemove: [{ radius: 8, x: 50, y: 20 }],
+      });
     });
-    const packed = await exportFlatSvg({
-      workspace: resolve(ROOT, 'examples'),
-      entry: 'stand.assembly.js',
-      pack: true,
-      spacing: 2,
-      margin: 0,
+    const strut = part('Strut Panel', () => {
+      lasercutoutSquare({ thickness: 3.1, x: 100, y: 180 });
     });
+    const box = lasercutoutBox({
+      name: 'Top Box',
+      thickness: 3.1,
+      x: 100,
+      y: 200,
+      z: 50,
+      sides: 6,
+      sideOptions: { top: { circlesRemove: [{ radius: 25, x: 50, y: 100 }] } },
+    });
+
+    insert(support).rotate('x', 90).name('Support Left').grounded();
+    insert(support).rotate('x', 90).translate(0, 190, 0).name('Support Right').grounded();
+    insert(strut).translate(0, 10, 35).name('Strut Panel').grounded();
+    insert(box).translate(0, 0, 75).grounded();
+
+    const flatSvg = exportCurrentFlatSvg('stand');
+    const stacked = processFlatSvg(flatSvg, { spacing: 2, margin: 0 });
+    const packed = processFlatSvg(flatSvg, { pack: true, spacing: 2, margin: 0 });
 
     assert.equal(packed.panels.length, 9);
     const stackedBox = parseSvgViewBox(stacked.svg);
@@ -236,42 +241,36 @@ describe('packing, partId & flipForCut integration', () => {
       Math.max(packedBox.width, packedBox.height) < stackedBox.height * 0.6,
       `Expected packed max span (${Math.max(packedBox.width, packedBox.height).toFixed(1)}) < 60% of stacked height (${stackedBox.height.toFixed(1)})`,
     );
-  });
 
-  it('interlocks concave L-shaped panels in FluidCAD into much less area than bounding-box stacking', async () => {
-    const lPath = resolve(tempDir, 'interlock.assembly.js');
-    writeFileSync(
-      lPath,
-      `
-import { insert, part } from 'fluidcad/core';
-import { lasercutout } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
-
-export const bracket = part('L Bracket', () => {
-  lasercutout({
-    thickness: 3,
-    points: [[0, 0], [60, 0], [60, 20], [20, 20], [20, 60], [0, 60]],
-    circlesRemove: [{ radius: 3, x: 10, y: 10 }],
-  });
-});
-
-insert(bracket).grounded();
-insert(bracket).translate(80, 0, 0).grounded();
-`,
+    const flatPath = resolve(tempDir, 'stand-flat.svg');
+    const packedOut = resolve(tempDir, 'cli-packed.svg');
+    writeFileSync(flatPath, flatSvg, 'utf8');
+    execFileSync(
+      process.execPath,
+      [resolve(ROOT, 'dist', 'cli.js'), flatPath, '-p', '--spacing', '2', '-o', packedOut],
+      { encoding: 'utf8' },
     );
 
-    const stacked = await exportFlatSvg({
-      workspace: resolve(ROOT, 'examples'),
-      entry: lPath,
-      spacing: 2,
-      margin: 0,
+    const svg = readFileSync(packedOut, 'utf8');
+    assert.ok(svg.includes('<svg '));
+    assert.ok(svg.includes('<circle '));
+  });
+
+  it('interlocks concave L-shaped panels into much less area than bounding-box stacking', () => {
+    const bracket = part('L Bracket', () => {
+      lasercutout({
+        thickness: 3,
+        points: [[0, 0], [60, 0], [60, 20], [20, 20], [20, 60], [0, 60]],
+        circlesRemove: [{ radius: 3, x: 10, y: 10 }],
+      });
     });
-    const packed = await exportFlatSvg({
-      workspace: resolve(ROOT, 'examples'),
-      entry: lPath,
-      pack: true,
-      spacing: 2,
-      margin: 0,
-    });
+
+    insert(bracket).grounded();
+    insert(bracket).translate(80, 0, 0).grounded();
+
+    const flatSvg = exportCurrentFlatSvg('interlock');
+    const stacked = processFlatSvg(flatSvg, { spacing: 2, margin: 0 });
+    const packed = processFlatSvg(flatSvg, { pack: true, spacing: 2, margin: 0 });
 
     const stackedBox = parseSvgViewBox(stacked.svg);
     const packedBox = parseSvgViewBox(packed.svg);
@@ -282,60 +281,37 @@ insert(bracket).translate(80, 0, 0).grounded();
     );
   });
 
-  it('records exact lasercut-panel-offsets for named panels (both normal and flipForCut)', async () => {
-    const entryPath = resolve(tempDir, 'named-panels.assembly.js');
-    writeFileSync(
-      entryPath,
-      `
-import { insert, part } from 'fluidcad/core';
-import { lasercutout, lasercutoutSquare } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
-
-// Asymmetric L-shaped named panel with a registration hole at (10, 12), r=3
-export const frontPanel = part('Front Panel', () => {
-  lasercutout({
-    thickness: 3,
-    points: [[0, 0], [60, 0], [60, 20], [20, 20], [20, 50], [0, 50]],
-    circlesRemove: [{ radius: 3, x: 10, y: 12 }],
-    partId: 'front_plate',
-  });
-});
-
-// Flipped named panel (50x30) with an asymmetric hole at local (12, 8), r=4.
-// After flipForCut (local X -> -X), its flipped local coords are x = -12, y = 8
-// and standalone flipped SVG coords (top = 30) are cx = -12, cy = 30 - 8 = 22.
-export const backPanel = part('Back Panel', () => {
-  lasercutoutSquare({
-    thickness: 3,
-    x: 50,
-    y: 30,
-    circlesRemove: [{ radius: 4, x: 12, y: 8 }],
-    partId: 'back_plate',
-    flipForCut: true,
-  });
-});
-
-// Small unnamed 20x20 square that would fit in frontPanel's notch if not reserved.
-export const spacer = part('Spacer', () => {
-  lasercutoutSquare({
-    thickness: 3,
-    x: 20,
-    y: 20,
-  });
-});
-
-insert(frontPanel).grounded();
-insert(backPanel).translate(80, 0, 0).grounded();
-insert(spacer).translate(150, 0, 0).grounded();
-`,
-    );
-
-    const packed = await exportFlatSvg({
-      workspace: resolve(ROOT, 'examples'),
-      entry: entryPath,
-      pack: true,
-      spacing: 2,
-      margin: 0,
+  it('records exact lasercut-panel-offsets for named panels (both normal and flipForCut)', () => {
+    const frontPanel = part('Front Panel', () => {
+      lasercutout({
+        thickness: 3,
+        points: [[0, 0], [60, 0], [60, 20], [20, 20], [20, 50], [0, 50]],
+        circlesRemove: [{ radius: 3, x: 10, y: 12 }],
+        partId: 'front_plate',
+      });
     });
+
+    const backPanel = part('Back Panel', () => {
+      lasercutoutSquare({
+        thickness: 3,
+        x: 50,
+        y: 30,
+        circlesRemove: [{ radius: 4, x: 12, y: 8 }],
+        partId: 'back_plate',
+        flipForCut: true,
+      });
+    });
+
+    const spacer = part('Spacer', () => {
+      lasercutoutSquare({ thickness: 3, x: 20, y: 20 });
+    });
+
+    insert(frontPanel).grounded();
+    insert(backPanel).translate(80, 0, 0).grounded();
+    insert(spacer).translate(150, 0, 0).grounded();
+
+    const flatSvg = exportCurrentFlatSvg('named-panels');
+    const packed = processFlatSvg(flatSvg, { pack: true, spacing: 2, margin: 0 });
 
     assert.equal(packed.panels.length, 3);
 
@@ -344,12 +320,10 @@ insert(spacer).translate(150, 0, 0).grounded();
     const spacerMeta = packed.panels.find((p) => !p.partId);
     assert.ok(frontMeta && backMeta && spacerMeta);
 
-    // Named panels must stay unrotated
     assert.equal(frontMeta.rotation, undefined);
     assert.equal(backMeta.rotation, undefined);
     assert.equal(backMeta.flipped, true);
 
-    // Spacer must not invade front_plate's reserved bounding rectangle
     assert.equal(
       boxesOverlap(
         { minX: frontMeta.x, minY: frontMeta.y, maxX: frontMeta.x + frontMeta.width, maxY: frontMeta.y + frontMeta.height },
@@ -358,7 +332,6 @@ insert(spacer).translate(150, 0, 0).grounded();
       false,
     );
 
-    // Verify metadata offsets match the actual SVG circle centers to < 0.001 mm!
     const offsets = readPanelOffsets(packed.svg);
     assert.deepEqual(offsets, packed.offsets);
     assert.deepEqual(Object.keys(offsets), ['back_plate', 'front_plate']);
@@ -369,86 +342,30 @@ insert(spacer).translate(150, 0, 0).grounded();
     assert.ok(frontHole, 'Expected r=3 hole for front_plate');
     assert.ok(backHole, 'Expected r=4 hole for back_plate');
 
-    // Model-origin panel-local SVG coords for (10, 12): (10, -12)
     assertClose(10 + offsets.front_plate[0], frontHole.cx, 1e-3);
     assertClose(-12 + offsets.front_plate[1], frontHole.cy, 1e-3);
 
-    // Flipped model-origin panel-local SVG coords for local (12, 8): (-12, -8)
     assertClose(-12 + offsets.back_plate[0], backHole.cx, 1e-3);
     assertClose(-8 + offsets.back_plate[1], backHole.cy, 1e-3);
 
-    // Verify the back_plate hole is physically mirrored relative to its panel left edge:
-    // original distance from left edge was 12; flipped distance must be 50 - 12 = 38.
     assertClose(backHole.cx - backMeta.x, 38, 1e-3);
   });
 
-  it('honors flipForCut and emits offsets in non-packed mode and single-part .part.js files', async () => {
-    const singlePartPath = resolve(tempDir, 'flipped-single.part.js');
-    writeFileSync(
-      singlePartPath,
-      `
-import { part } from 'fluidcad/core';
-import { lasercutoutSquare } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
-
-export const flippedPlate = part('Flipped Plate', () => {
-  lasercutoutSquare({
-    thickness: 3,
-    x: 50,
-    y: 25,
-    circlesRemove: [{ radius: 3, x: 10, y: 5 }],
-    partId: 'solo_flipped',
-    flipForCut: true,
-  });
-});
-`,
-    );
-
-    const res = await exportFlatSvg({
-      workspace: resolve(ROOT, 'examples'),
-      entry: singlePartPath,
-      margin: 0,
+  it('supports partId and flipForCut in lasercutoutBox sideOptions', () => {
+    const box = lasercutoutBox({
+      thickness: 3,
+      x: 40,
+      y: 30,
+      z: 20,
+      sides: 4,
+      sideOptions: {
+        top: { partId: 'box_lid', flipForCut: true },
+      },
     });
+    insert(box).grounded();
 
-    assert.equal(res.panels.length, 1);
-    assert.equal(res.panels[0].partId, 'solo_flipped');
-    assert.equal(res.panels[0].flipped, true);
-
-    const offsets = readPanelOffsets(res.svg);
-    assert.ok(offsets.solo_flipped);
-    const circles = parseSvgCircles(res.svg);
-    assert.equal(circles.length, 1);
-    // Flipped hole x is 50 - 10 = 40 from left edge (x=0), y_svg is 25 - 5 = 20.
-    assertClose(circles[0].cx, 40, 1e-3);
-    assertClose(circles[0].cy, 20, 1e-3);
-    assertClose(-10 + offsets.solo_flipped[0], circles[0].cx, 1e-3);
-    assertClose(-5 + offsets.solo_flipped[1], circles[0].cy, 1e-3);
-  });
-
-  it('supports partId and flipForCut in lasercutoutBox sideOptions', async () => {
-    const boxPath = resolve(tempDir, 'named-box.assembly.js');
-    writeFileSync(
-      boxPath,
-      `
-import { lasercutoutBox } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
-
-export const box = lasercutoutBox({
-  thickness: 3,
-  x: 40,
-  y: 30,
-  z: 20,
-  sides: 4,
-  sideOptions: {
-    top: { partId: 'box_lid', flipForCut: true },
-  },
-});
-`,
-    );
-
-    const res = await exportFlatSvg({
-      workspace: resolve(ROOT, 'examples'),
-      entry: boxPath,
-      pack: true,
-    });
+    const flatSvg = exportCurrentFlatSvg('named-box');
+    const res = processFlatSvg(flatSvg, { pack: true });
 
     assert.equal(res.panels.length, 4);
     const lid = res.panels.find((p) => p.partId === 'box_lid');
@@ -458,50 +375,48 @@ export const box = lasercutoutBox({
     assert.ok(readPanelOffsets(res.svg).box_lid);
   });
 
-  it('throws when duplicate partId values appear across instances', async () => {
-    const dupPath = resolve(tempDir, 'dup-id.assembly.js');
-    writeFileSync(
-      dupPath,
-      `
-import { insert, part } from 'fluidcad/core';
-import { lasercutoutSquare } from ${JSON.stringify(resolve(ROOT, 'dist', 'index.js'))};
+  it('throws when duplicate partId values appear across instances', () => {
+    const panel = part('Dup Panel', () => {
+      lasercutoutSquare({ thickness: 3, x: 30, y: 20, partId: 'same_id' });
+    });
 
-export const panel = part('Dup Panel', () => {
-  lasercutoutSquare({ thickness: 3, x: 30, y: 20, partId: 'same_id' });
+    insert(panel).grounded();
+    insert(panel).translate(50, 0, 0).grounded();
+
+    const flatSvg = exportCurrentFlatSvg('dup-id');
+    assert.throws(() => processFlatSvg(flatSvg, { pack: true }), /Duplicate partId "same_id"/);
+  });
 });
 
-insert(panel).grounded();
-insert(panel).translate(50, 0, 0).grounded();
-`,
-    );
+describe('flipForCut in non-packed mode (single-part .part.js)', () => {
+  setupOC();
 
-    await assert.rejects(
-      exportFlatSvg({ workspace: resolve(ROOT, 'examples'), entry: dupPath, pack: true }),
-      /Duplicate partId "same_id"/,
-    );
-  });
+  it('honors flipForCut and emits exact offsets from a single-part SVG', () => {
+    part('Flipped Plate', () => {
+      lasercutoutSquare({
+        thickness: 3,
+        x: 50,
+        y: 25,
+        circlesRemove: [{ radius: 3, x: 10, y: 5 }],
+        partId: 'solo_flipped',
+        flipForCut: true,
+      });
+    });
 
-  it('supports -p / --pack on the CLI', () => {
-    const packedOut = resolve(tempDir, 'cli-packed.svg');
-    execFileSync(
-      process.execPath,
-      [
-        resolve(ROOT, 'dist', 'cli.js'),
-        '-w',
-        resolve(ROOT, 'examples'),
-        '-e',
-        'stand.assembly.js',
-        '-p',
-        '--spacing',
-        '2',
-        '-o',
-        packedOut,
-      ],
-      { encoding: 'utf8' },
-    );
+    const flatSvg = exportCurrentFlatSvg('flipped-single');
+    const res = processFlatSvg(flatSvg, { margin: 0 });
 
-    const svg = readFileSync(packedOut, 'utf8');
-    assert.ok(svg.includes('<svg '));
-    assert.ok(svg.includes('<circle '));
+    assert.equal(res.panels.length, 1);
+    assert.equal(res.panels[0].partId, 'solo_flipped');
+    assert.equal(res.panels[0].flipped, true);
+
+    const offsets = readPanelOffsets(res.svg);
+    assert.ok(offsets.solo_flipped);
+    const circles = parseSvgCircles(res.svg);
+    assert.equal(circles.length, 1);
+    assertClose(circles[0].cx, 40, 1e-3);
+    assertClose(circles[0].cy, 20, 1e-3);
+    assertClose(-10 + offsets.solo_flipped[0], circles[0].cx, 1e-3);
+    assertClose(-5 + offsets.solo_flipped[1], circles[0].cy, 1e-3);
   });
 });

@@ -114,3 +114,32 @@ export function assertClose(actual, expected, tol = 0.05, label = '') {
     `${label ? `${label}: ` : ''}expected ${expected} ± ${tol}, got ${actual}`,
   );
 }
+
+/**
+ * Export the current FluidCAD assembly or part scene as a flat top-view SVG
+ * carrying `<metadata id="fluidcad-export-metadata">` (the exact input format
+ * emitted by `fluidcad export svg --plane top --flat`).
+ */
+export function exportCurrentFlatSvg(name = 'test') {
+  const scene = render();
+  const assemblyOutcome = engine.exportAssembly(scene, {
+    name,
+    format: 'svg',
+    plane: 'top',
+    flat: true,
+  });
+  if (assemblyOutcome.ok) {
+    return typeof assemblyOutcome.data === 'string'
+      ? assemblyOutcome.data
+      : Buffer.from(assemblyOutcome.data).toString('utf8');
+  }
+  const shapeIds = renderedSolidIds(scene);
+  assert.ok(shapeIds.length > 0, `Expected rendered solids to export (assembly refusal: ${assemblyOutcome.reason})`);
+  const shapesOutcome = engine.exportShapes(scene, shapeIds, {
+    format: 'svg',
+    plane: 'top',
+  });
+  return typeof shapesOutcome.data === 'string'
+    ? shapesOutcome.data
+    : Buffer.from(shapesOutcome.data).toString('utf8');
+}

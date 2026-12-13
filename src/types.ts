@@ -136,7 +136,7 @@ export interface LasercutoutFeatures {
   svgCutouts?: readonly SvgCutout[];
   /** Optional CSS color string applied to the panel solid in 3D preview. */
   color?: string;
-  /** Optional material/sheet tag (e.g. `'thin'`, `'acrylic'`) for splitting sheets with `{material}` / `exportFlatSvgsByMaterial()`. */
+  /** Optional material/sheet tag (e.g. `'thin'`, `'acrylic'`) for splitting sheets with `{material}` / `processFlatSvgsByMaterial()`. */
   material?: string;
   /**
    * Unique panel identifier (`[A-Za-z0-9_-]+`) for artwork registration when packing.
@@ -183,11 +183,7 @@ export interface LasercutoutBoxOptions {
   sideOptions?: Partial<Record<BoxSideName, BoxSideFeatures>>;
 }
 
-export interface ExportFlatSvgOptions {
-  /** Workspace directory containing `init.js` (defaults to `process.cwd()`). */
-  workspace?: string;
-  /** Entry model file (`.assembly.js`, `.part.js`, or `.fluid.js`), resolved relative to `workspace`. Auto-detected if only one exists in `workspace`. */
-  entry?: string;
+export interface ProcessFlatSvgOptions {
   /** Pack/nest panels tightly onto a compact sheet (allows rotation for unnamed panels). Defaults to `false`. */
   pack?: boolean;
   /** Gap in document units (mm) between panels. Defaults to `2` when `pack` is true (min `1`), or `5` otherwise. */
@@ -196,16 +192,8 @@ export interface ExportFlatSvgOptions {
   strokeWidth?: number;
   /** SVG page margin in mm. Defaults to 5. */
   margin?: number;
-  /**
-   * Check 3D assembly panels for geometric overlap before exporting and fail if any pair clashes.
-   * Defaults to `true`. Only applies to `.assembly.js` scenes.
-   */
-  checkInterference?: boolean;
-  /**
-   * Minimum shared volume in document units cubed (mm³) treated as a fatal overlap when
-   * `checkInterference` is enabled. Defaults to `0.01`.
-   */
-  interferenceTolerance?: number;
+  /** Optional SVG `<title>` override. Defaults to the input SVG's title (or `'Drawing'`). */
+  title?: string;
 }
 
 export interface PanelPlacement {
@@ -220,19 +208,16 @@ export interface PanelPlacement {
   flipped?: boolean;
 }
 
-export interface ExportFlatSvgResult {
+export interface ProcessFlatSvgResult {
   svg: string;
-  fileName: string;
   panels: PanelPlacement[];
   /** Translations `[dx, dy]` from panel-local (already flipped) SVG coordinates for named `partId` panels. */
   offsets?: Record<string, [number, number]>;
-  warnings?: string[];
 }
 
-export type ExportFlatSvgsByMaterialOptions = ExportFlatSvgOptions;
+export type ProcessFlatSvgsByMaterialOptions = ProcessFlatSvgOptions;
 
-export interface ExportFlatSvgsByMaterialResult {
-  /** One flat SVG export result per material name (untagged panels use `'default'`). */
-  sheets: Record<string, ExportFlatSvgResult>;
-  warnings?: string[];
+export interface ProcessFlatSvgsByMaterialResult {
+  /** One flat SVG result per material name (untagged panels use `'default'`). */
+  sheets: Record<string, ProcessFlatSvgResult>;
 }

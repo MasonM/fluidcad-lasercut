@@ -1,9 +1,10 @@
-import { PathArray, type Element as SvgElement } from '@svgdotjs/svg.js';
-import { exactPlacedBounds2D, type Bounds3D } from './pack.js';
+import { PathArray, type Element as SvgElement, type Svg } from '@svgdotjs/svg.js';
+import { exactPlacedBounds2D, type Bounds2D } from './pack.js';
 import { parseSvgDocument } from './svg.js';
 
 export const SVG_DEFAULT_STROKE_WIDTH_MM = 0.25;
 export const SVG_DEFAULT_MARGIN_MM = 5;
+export const FLUIDCAD_METADATA_ID = 'fluidcad-export-metadata';
 
 const LAYER_ORDER = ['hidden', 'tangent', 'visible'] as const;
 type LayerName = (typeof LAYER_ORDER)[number];
@@ -37,10 +38,45 @@ export interface ParsedPartSvg {
   layers: Record<LayerName, PartSvgPrimitive[]>;
 }
 
+export interface FluidCadExportGroupMetadata {
+  id: string;
+  name: string;
+  partName: string;
+  material?: string;
+  properties?: Record<string, unknown>;
+  origin: { x: number; y: number };
+  bounds: { min: { x: number; y: number }; max: { x: number; y: number } } | null;
+}
+
+export interface ParsedFluidCadPanel {
+  id: string;
+  name: string;
+  partName: string;
+  material?: string;
+  properties?: Record<string, unknown>;
+  /** Part-local origin `(0, 0)` in input-SVG page coordinates (Y down). */
+  origin: { x: number; y: number };
+  /** Part-local 2D bounding box in model XY coordinates (Y up). */
+  localBounds: Bounds2D;
+  /** Parsed primitives per layer, still in input-SVG page coordinates. */
+  part: ParsedPartSvg;
+  /** `#visible` `<g>` DOM element for contour extraction during irregular nesting, if present. */
+  visibleElement: SvgElement | null;
+}
+
+export interface ParsedFluidCadSvg {
+  root: Svg;
+  title?: string;
+  unit: string;
+  panels: ParsedFluidCadPanel[];
+}
+
 export interface SheetPlacementItem {
   part: ParsedPartSvg;
-  /** Local-frame 3D bounding box of the part before flip/rotation/translation. */
-  bounds: Bounds3D;
+  /** Part-local origin `(0, 0)` in input-SVG page coordinates (Y down). */
+  origin: { x: number; y: number };
+  /** Local-frame 2D bounding box of the part before flip/rotation/translation. */
+  bounds: Bounds2D;
   /** Model-space placement: translate by (x, y) after optional flip and CCW rotationDegrees. */
   placement: { x: number; y: number; rotationDegrees: number };
   flipForCut: boolean;
@@ -211,8 +247,7 @@ function collectLayerPrimitives(node: SvgElement, out: PartSvgPrimitive[]): void
 }
 
 /**
- * Parse a single-part top-view SVG emitted by FluidCAD's `server.exportShapes(..., { format: 'svg', plane: 'top', svg: { margin: 0 } })`
- * into its layer primitives so multiple instances can be placed onto a sheet without re-running OCCT HLR.
+ * Parse a single-part top-view SVG emitted by FluidCAD's `SvgWriter` into its layer primitives.
  */
 export function parsePartSvg(svgText: string): ParsedPartSvg {
   const layers: Record<LayerName, PartSvgPrimitive[]> = {
@@ -236,6 +271,207 @@ export function parsePartSvg(svgText: string): ParsedPartSvg {
   return { layers };
 }
 
+function emptyLayers(): Record<LayerName, PartSvgPrimitive[]> {
+  return { hidden: [], tangent: [], visible: [] };
+}
+
+function boundsOfPrimitives(layers: Record<LayerName, PartSvgPrimitive[]>): Bounds2D | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const include = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  };
+  for (const layer of LAYER_ORDER) {
+    for (const prim of layers[layer]) {
+      if (prim.kind === 'circle') {
+        include(prim.cx - prim.r, prim.cy - prim.r);
+        include(prim.cx + prim.r, prim.cy + prim.r);
+      } else {
+        for (const cmd of prim.commands) {
+          switch (cmd[0]) {
+            case 'M':
+            case 'L':
+              include(cmd[1], cmd[2]);
+              break;
+            case 'Q':
+              include(cmd[1], cmd[2]);
+              include(cmd[3], cmd[4]);
+              break;
+            case 'C':
+              include(cmd[1], cmd[2]);
+              include(cmd[3], cmd[4]);
+              include(cmd[5], cmd[6]);
+              break;
+            case 'A':
+              include(cmd[6], cmd[7]);
+              break;
+            case 'Z':
+              break;
+          }
+        }
+      }
+    }
+  }
+  return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
+}
+
+/**
+ * Parse a flat SVG exported by FluidCAD (`fluidcad export svg --plane top --flat`,
+ * or a single-part SVG) into per-instance panels carrying identity, material,
+ * custom `property()` metadata, local origin, and 2D local bounds.
+ */
+export function parseFluidCadSvg(svgText: string): ParsedFluidCadSvg {
+  const { root } = parseSvgDocument(svgText);
+  const titleEl = root.findOne('title');
+  const title = titleEl?.node.textContent?.trim() || undefined;
+
+  const metaEl = root.findOne(`metadata#${FLUIDCAD_METADATA_ID}`);
+  if (metaEl?.node.textContent?.trim()) {
+    const parsedMeta = JSON.parse(metaEl.node.textContent) as {
+      version?: number;
+      unit?: string;
+      groups?: FluidCadExportGroupMetadata[];
+    };
+    if (!Array.isArray(parsedMeta.groups)) {
+      throw new Error(`Invalid <metadata id="${FLUIDCAD_METADATA_ID}">: missing groups array.`);
+    }
+
+    const layersByGroup = new Map<string, Record<LayerName, PartSvgPrimitive[]>>();
+    const visibleElByGroup = new Map<string, SvgElement>();
+
+    for (const child of root.children()) {
+      const layerEl = child as SvgElement;
+      if (String(layerEl.type).toLowerCase() !== 'g') {
+        continue;
+      }
+      const id = String(layerEl.attr('id') ?? '');
+      const layer: LayerName =
+        id === 'hidden' || id === 'tangent' || id === 'visible' ? id : 'visible';
+
+      for (const sub of layerEl.children()) {
+        const subEl = sub as SvgElement;
+        if (String(subEl.type).toLowerCase() !== 'g') {
+          continue;
+        }
+        const instanceId = subEl.attr('data-instance-id');
+        if (typeof instanceId !== 'string' || instanceId.length === 0) {
+          continue;
+        }
+        let layers = layersByGroup.get(instanceId);
+        if (!layers) {
+          layers = emptyLayers();
+          layersByGroup.set(instanceId, layers);
+        }
+        collectLayerPrimitives(subEl, layers[layer]);
+        if (layer === 'visible' && !visibleElByGroup.has(instanceId)) {
+          visibleElByGroup.set(instanceId, subEl);
+        }
+      }
+    }
+
+    const panels: ParsedFluidCadPanel[] = [];
+    for (const g of parsedMeta.groups) {
+      const layers = layersByGroup.get(g.id);
+      if (!layers) {
+        continue;
+      }
+      const hasAny = LAYER_ORDER.some((layer) => layers[layer].length > 0);
+      if (!hasAny) {
+        continue;
+      }
+      const svgBounds = g.bounds
+        ? {
+            minX: g.bounds.min.x,
+            minY: g.bounds.min.y,
+            maxX: g.bounds.max.x,
+            maxY: g.bounds.max.y,
+          }
+        : boundsOfPrimitives(layers);
+      if (!svgBounds) {
+        continue;
+      }
+
+      // Input SVG has X right, Y down, with part-local (0, 0) at g.origin.
+      // Recover exact part-local model XY bounds (Y up): x = sx - ox, y = oy - sy.
+      const localBounds: Bounds2D = {
+        minX: svgBounds.minX - g.origin.x,
+        maxX: svgBounds.maxX - g.origin.x,
+        minY: g.origin.y - svgBounds.maxY,
+        maxY: g.origin.y - svgBounds.minY,
+      };
+
+      panels.push({
+        id: g.id,
+        name: g.name,
+        partName: g.partName,
+        ...(g.material !== undefined ? { material: g.material } : {}),
+        ...(g.properties !== undefined ? { properties: g.properties } : {}),
+        origin: { x: g.origin.x, y: g.origin.y },
+        localBounds,
+        part: { layers },
+        visibleElement: visibleElByGroup.get(g.id) ?? null,
+      });
+    }
+
+    return { root, title, unit: parsedMeta.unit ?? 'mm', panels };
+  }
+
+  // Fallback for ungrouped SVGs (e.g. a bare .part.js without part() wrapper).
+  const layers = emptyLayers();
+  let visibleScope: SvgElement | null = null;
+  for (const child of root.children()) {
+    const el = child as SvgElement;
+    const tag = String(el.type).toLowerCase();
+    if (tag === 'g') {
+      const id = String(el.attr('id') ?? '');
+      const layer: LayerName =
+        id === 'hidden' || id === 'tangent' || id === 'visible' ? id : 'visible';
+      collectLayerPrimitives(el, layers[layer]);
+      if (layer === 'visible') {
+        visibleScope = el;
+      }
+    } else if (tag === 'circle' || tag === 'path') {
+      collectLayerPrimitives(el, layers.visible);
+    }
+  }
+
+  const hasAny = LAYER_ORDER.some((layer) => layers[layer].length > 0);
+  if (!hasAny) {
+    return { root, title, unit: 'mm', panels: [] };
+  }
+
+  const svgBounds = boundsOfPrimitives(layers)!;
+  const origin = { x: 0, y: svgBounds.maxY };
+  const localBounds: Bounds2D = {
+    minX: svgBounds.minX - origin.x,
+    maxX: svgBounds.maxX - origin.x,
+    minY: origin.y - svgBounds.maxY,
+    maxY: origin.y - svgBounds.minY,
+  };
+
+  return {
+    root,
+    title,
+    unit: 'mm',
+    panels: [
+      {
+        id: 'part-0',
+        name: title ?? 'Drawing',
+        partName: title ?? 'Drawing',
+        origin,
+        localBounds,
+        part: { layers },
+        visibleElement: visibleScope ?? (root as unknown as SvgElement),
+      },
+    ],
+  };
+}
+
 function normalizeArcRotation(degrees: number): number {
   let d = degrees - 180 * Math.round(degrees / 180);
   if (d <= -90) {
@@ -246,15 +482,15 @@ function normalizeArcRotation(degrees: number): number {
 
 function renderPrimitive(
   prim: PartSvgPrimitive,
-  partTop: number,
+  origin: { x: number; y: number },
   sheetTop: number,
   placement: { x: number; y: number; rotationDegrees: number },
   flipForCut: boolean,
 ): string {
   const [cosT, sinT] = cosSinDeg(placement.rotationDegrees);
   const mapPoint = (sx: number, sy: number): readonly [number, number] => {
-    const x0 = sx;
-    const y0 = partTop - sy;
+    const x0 = sx - origin.x;
+    const y0 = origin.y - sy;
     const x1 = flipForCut ? -x0 : x0;
     const sheetX = x1 * cosT - y0 * sinT + placement.x;
     const sheetY = x1 * sinT + y0 * cosT + placement.y;
@@ -384,7 +620,7 @@ export function composeSheetSvg(
     for (const item of items) {
       for (const prim of item.part.layers[layer]) {
         elements.push(
-          renderPrimitive(prim, item.bounds.maxY, sheetTop, item.placement, item.flipForCut),
+          renderPrimitive(prim, item.origin, sheetTop, item.placement, item.flipForCut),
         );
       }
     }

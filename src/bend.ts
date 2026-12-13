@@ -1,8 +1,7 @@
-import { getSceneManager } from 'fluidcad';
 import { common, extrude, fuse, rotate, sketch, translate } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
-import { markBendEncountered, shouldUnbendForFlat } from './context.js';
+import { shouldUnbendForFlat } from './context.js';
 import type { LasercutBendOptions } from './types.js';
 
 function makeSlab(xMin: number, xMax: number, extent: number): ISceneObject {
@@ -19,8 +18,8 @@ function makeSlab(xMin: number, xMax: number, extent: number): ISceneObject {
  * - `x` is the start of the bend along local X; `width` is its developed length at mid-thickness.
  * - Positive `angle` (degrees) turns `+X` toward `-Z`; negative `angle` turns `+X` toward `+Z`.
  * - Rigid ends keep their exact dimensions.
- * - During `exportFlatSvg()` (when `isFlatExport()` is true), returns `body` untouched so the
- *   exported cut sheet always carries the flat developed strip.
+ * - When `shouldUnbendForFlat()` is true (e.g. `FLUIDCAD_LASERCUT_FLAT=1`), returns `body`
+ *   untouched so the exported cut sheet always carries the flat developed strip.
  */
 export function lasercutBend(
   body: ISceneObject | null,
@@ -41,10 +40,6 @@ export function lasercutBend(
   if (!body || angle === 0) {
     return body;
   }
-  const activePart = getSceneManager()?.currentScene?.getActivePart?.() as {
-    partName?: string;
-  } | null;
-  markBendEncountered(activePart?.partName);
   if (shouldUnbendForFlat()) {
     return body;
   }

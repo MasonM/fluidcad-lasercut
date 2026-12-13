@@ -4,7 +4,7 @@ import {
   type Point2D as PackerPoint2D,
 } from '@0xdoublesharp/bin-packing-wasm/irregular/nodejs';
 import { solve2d, type RectDemand2D, type TwoDAlgorithm } from '@0xdoublesharp/bin-packing-wasm/two-d/nodejs';
-import type { AssemblyExportPose } from 'fluidcad';
+import type { Element as SvgElement, Svg } from '@svgdotjs/svg.js';
 import {
   extractSvgContours,
   parseSvgDocument,
@@ -31,8 +31,8 @@ export interface Bounds3D extends Bounds2D {
 }
 
 export interface NestItemInput {
-  /** Local-frame 3D bounding box (before flipForCut). */
-  bounds: Bounds3D;
+  /** Local-frame 2D bounding box (before flipForCut). */
+  bounds: Bounds2D;
   /** Local-frame CCW exterior polygon(s) in model XY (before flipForCut). */
   contour: PackerPoint2D[];
   /** Keep unrotated (0 deg) and reserve bounding rectangle (for named partId panels). */
@@ -134,6 +134,41 @@ function transformRing(
 }
 
 /**
+ * Extract the largest closed exterior polygon from an SVG element (such as a
+ * per-instance `<g data-instance-id="...">`) in part-local model XY coordinates,
+ * given the part's local origin `(0, 0)` in SVG page coordinates (`x_local = sx - ox`,
+ * `y_local = oy - sy`).
+ */
+export function extractExteriorPolygonFromElement(
+  scope: SvgElement,
+  root: Svg,
+  origin: { x: number; y: number },
+  fallbackBounds: Bounds2D,
+): PackerPoint2D[] {
+  const fallback = rectRing(
+    fallbackBounds.minX,
+    fallbackBounds.minY,
+    fallbackBounds.maxX,
+    fallbackBounds.maxY,
+  );
+  const svgRings = extractSvgContours(scope, root);
+
+  let best: PackerPoint2D[] | null = null;
+  let bestArea = 0;
+  for (const ring of svgRings) {
+    const modelRing = ensureCCW(ring.map((p) => ({ x: p.x - origin.x, y: origin.y - p.y })));
+    if (modelRing.length < 3) continue;
+    const area = Math.abs(signedArea(modelRing));
+    if (area > bestArea) {
+      bestArea = area;
+      best = modelRing;
+    }
+  }
+
+  return best ?? fallback;
+}
+
+/**
  * Extract the largest closed exterior polygon from a FluidCAD top-view SVG
  * in model XY coordinates (reversing FluidCAD SvgWriter's `top - y` flip).
  */
@@ -148,30 +183,15 @@ export function extractExteriorPolygon(svg: string, fallbackBounds: Bounds2D): P
     return fallback;
   }
 
-  let root;
+  let root: Svg;
   try {
     ({ root } = parseSvgDocument(svg));
   } catch {
     return fallback;
   }
 
-  const scope = root.findOne('#visible') ?? root;
-  const topY = fallbackBounds.maxY;
-  const svgRings = extractSvgContours(scope, root);
-
-  let best: PackerPoint2D[] | null = null;
-  let bestArea = 0;
-  for (const ring of svgRings) {
-    const modelRing = ensureCCW(ring.map((p) => ({ x: p.x, y: topY - p.y })));
-    if (modelRing.length < 3) continue;
-    const area = Math.abs(signedArea(modelRing));
-    if (area > bestArea) {
-      bestArea = area;
-      best = modelRing;
-    }
-  }
-
-  return best ?? fallback;
+  const scope = (root.findOne('#visible') ?? root) as SvgElement;
+  return extractExteriorPolygonFromElement(scope, root, { x: 0, y: fallbackBounds.maxY }, fallbackBounds);
 }
 
 /** Deterministic shelf-pack fallback over 2D bounding boxes (guarantees a feasible layout). */
@@ -574,35 +594,6 @@ export function exactPlacedBounds2D(
   }
 
   return boundsOfRing(transformRing(rectRing(bMinX, bMinY, bMaxX, bMaxY), x, y, rotationDegrees));
-}
-
-/**
- * Convert a 2D placement `(x, y, rotationDegrees)` and optional `flipForCut` (local-X reflection
- * via 180 deg rotation around Y) into a FluidCAD rigid `AssemblyExportPose`.
- */
-export function placementToPose(
-  instanceId: string,
-  placement: Pick<NestedPlacement, 'x' | 'y' | 'rotationDegrees'>,
-  localBounds: Bounds3D,
-  flipForCut: boolean,
-): AssemblyExportPose {
-  const rad = (placement.rotationDegrees * Math.PI) / 180;
-  const s = Math.sin(rad / 2);
-  const c = Math.cos(rad / 2);
-
-  if (flipForCut) {
-    return {
-      instanceId,
-      position: { x: placement.x, y: placement.y, z: localBounds.maxZ },
-      quaternion: { x: -s, y: c, z: 0, w: 0 },
-    };
-  }
-
-  return {
-    instanceId,
-    position: { x: placement.x, y: placement.y, z: -localBounds.minZ },
-    quaternion: { x: 0, y: 0, z: s, w: c },
-  };
 }
 
 export function roundOffset(value: number): number {

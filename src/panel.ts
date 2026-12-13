@@ -3,7 +3,6 @@ import { getSceneManager } from 'fluidcad';
 import { color as applyColor, extrude, fuse, property, sketch, subtract } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
-import { shouldBuildPart } from './context.js';
 import {
   boundsOfPoints,
   directionToAngle,
@@ -163,9 +162,6 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
     partName?: string;
     sourceLocation?: { filePath?: string };
   } | null;
-  if (!shouldBuildPart(activePart?.partName)) {
-    return null;
-  }
   if (activePart) {
     if (material) {
       property('Lasercut Material', MATERIAL_PROPERTY, material);
