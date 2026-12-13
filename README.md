@@ -384,7 +384,7 @@ console.log(readPanelOffsets(svg)); // { faceplate: [dx, dy] }
 
 - **`lasercutout(options)`** — Extrude a 2D `points` polygon by `thickness` in the XY plane with optional `noJointPoints`, `simpleTabs`, `simpleTabHoles`, `fingerJoints`, `circlesAdd`, `circlesRemove`, `slits`, `livingHinges`, `cutouts`, `svgCutouts`, `color`, `material`, `partId`, and `flipForCut`. Returns the resulting FluidCAD `ISceneObject`.
 - **`lasercutoutSquare(options)`** — Rectangular convenience wrapper taking `{ thickness, x, y, ... }`.
-- **`lasercutBend(body, options)`** — Faceted 3D preview bend about local Y for a living-hinge panel; stays flat when `FLUIDCAD_LASERCUT_FLAT=1` (unless `FLUIDCAD_LASERCUT_UNBEND=0`).
+- **`lasercutBend(body, options)`** — Faceted 3D preview bend about local Y for a living-hinge panel. Use FluidCAD `configurations()` / `param()` to skip calling `lasercutBend` when exporting flat cut sheets.
 - **`lasercutoutBox(options)`** — Returns a FluidCAD `Assembly` for a 3-, 4-, 5-, or 6-sided finger-jointed box with outer dimensions `x × y × z` and optional per-side `sideOptions` (`bottom`, `top`, `front`, `back`, `left`, `right`).
 - **`processFlatSvg(svgText, options?)`** — Pure SVG post-processor taking a flat SVG exported by `fluidcad export svg --plane top --flat`: applies `flipForCut`, stacks or packs (`pack: true`) panels, embeds `lasercut-panel-offsets` metadata, and returns `{ svg, panels, offsets }`.
 - **`processFlatSvgsByMaterial(svgText, options?)`** — Splits a flat SVG into one stacked/packed sheet per `material` tag (`lasercutMaterial` property or FluidCAD `part.material()`), returning `{ sheets }`.

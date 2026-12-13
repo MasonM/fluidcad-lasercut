@@ -7,28 +7,16 @@ import { solve2d, type RectDemand2D, type TwoDAlgorithm } from '@0xdoublesharp/b
 import type { Element as SvgElement, Svg } from '@svgdotjs/svg.js';
 import {
   extractSvgContours,
-  parseSvgDocument,
   readSvgMetadata,
   writeSvgMetadata,
 } from './svg.js';
+import type { Bounds2D } from './types.js';
 
 export const OFFSET_METADATA_ID = 'lasercut-panel-offsets';
 export const MIN_PACK_SPACING = 1;
 export const DEFAULT_PACK_SPACING = 2;
 /** Extra margin fed to the nester to absorb solver floating-point error and rounding. */
 const CLEARANCE_PAD = 0.01;
-
-export interface Bounds2D {
-  minX: number;
-  minY: number;
-  maxX: number;
-  maxY: number;
-}
-
-export interface Bounds3D extends Bounds2D {
-  minZ: number;
-  maxZ: number;
-}
 
 export interface NestItemInput {
   /** Local-frame 2D bounding box (before flipForCut). */
@@ -271,32 +259,6 @@ export function extractExteriorPolygonFromElement(
   }
 
   return best ?? fallback;
-}
-
-/**
- * Extract the largest closed exterior polygon from a FluidCAD top-view SVG
- * in model XY coordinates (reversing FluidCAD SvgWriter's `top - y` flip).
- */
-export function extractExteriorPolygon(svg: string, fallbackBounds: Bounds2D): PackerPoint2D[] {
-  const fallback = rectRing(
-    fallbackBounds.minX,
-    fallbackBounds.minY,
-    fallbackBounds.maxX,
-    fallbackBounds.maxY,
-  );
-  if (!svg || !svg.includes('<svg')) {
-    return fallback;
-  }
-
-  let root: Svg;
-  try {
-    ({ root } = parseSvgDocument(svg));
-  } catch {
-    return fallback;
-  }
-
-  const scope = (root.findOne('#visible') ?? root) as SvgElement;
-  return extractExteriorPolygonFromElement(scope, root, { x: 0, y: fallbackBounds.maxY }, fallbackBounds);
 }
 
 /** Deterministic shelf-pack fallback over 2D bounding boxes (guarantees a feasible layout). */

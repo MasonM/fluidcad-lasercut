@@ -1,9 +1,10 @@
 import { PathArray, type Element as SvgElement, type Svg } from '@svgdotjs/svg.js';
-import { exactPlacedBounds2D, type Bounds2D } from './pack.js';
+import { exactPlacedBounds2D } from './pack.js';
 import { parseSvgDocument } from './svg.js';
+import type { Bounds2D } from './types.js';
 
-export const SVG_DEFAULT_STROKE_WIDTH_MM = 0.25;
-export const SVG_DEFAULT_MARGIN_MM = 5;
+const SVG_DEFAULT_STROKE_WIDTH_MM = 0.25;
+const SVG_DEFAULT_MARGIN_MM = 5;
 export const FLUIDCAD_METADATA_ID = 'fluidcad-export-metadata';
 
 const LAYER_ORDER = ['hidden', 'tangent', 'visible'] as const;
@@ -34,7 +35,7 @@ type PartSvgPrimitive =
   | { kind: 'circle'; cx: number; cy: number; r: number }
   | { kind: 'path'; commands: readonly PathCommand[] };
 
-export interface ParsedPartSvg {
+interface ParsedPartSvg {
   layers: Record<LayerName, PartSvgPrimitive[]>;
 }
 
@@ -82,7 +83,7 @@ export interface SheetPlacementItem {
   flipForCut: boolean;
 }
 
-export interface ComposeSheetSvgOptions {
+interface ComposeSheetSvgOptions {
   title?: string;
   strokeWidth?: number;
   margin?: number;
@@ -244,31 +245,6 @@ function collectLayerPrimitives(node: SvgElement, out: PartSvgPrimitive[]): void
       collectLayerPrimitives(child as SvgElement, out);
     }
   }
-}
-
-/**
- * Parse a single-part top-view SVG emitted by FluidCAD's `SvgWriter` into its layer primitives.
- */
-export function parsePartSvg(svgText: string): ParsedPartSvg {
-  const layers: Record<LayerName, PartSvgPrimitive[]> = {
-    hidden: [],
-    tangent: [],
-    visible: [],
-  };
-  const { root } = parseSvgDocument(svgText);
-  for (const child of root.children()) {
-    const el = child as SvgElement;
-    const tag = String(el.type).toLowerCase();
-    if (tag === 'g') {
-      const id = String(el.attr('id') ?? '');
-      const layer: LayerName =
-        id === 'hidden' || id === 'tangent' || id === 'visible' ? id : 'visible';
-      collectLayerPrimitives(el, layers[layer]);
-    } else if (tag === 'circle' || tag === 'path') {
-      collectLayerPrimitives(el, layers.visible);
-    }
-  }
-  return { layers };
 }
 
 function emptyLayers(): Record<LayerName, PartSvgPrimitive[]> {

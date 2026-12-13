@@ -78,7 +78,6 @@ export function transformPoint2D(
 export function extrudePolygon(
   points: readonly Point2D[],
   thickness: number,
-  throughCut = false,
 ): ISceneObject {
   const verts = cleanPolygonPoints(points);
   const s = sketch('xy', () => {
@@ -88,9 +87,6 @@ export function extrudePolygon(
       line([a[0], a[1]], [b[0], b[1]]);
     }
   });
-  if (throughCut) {
-    return extrude(thickness * 2, thickness, s).new();
-  }
   return extrude(thickness, s).new();
 }
 
@@ -127,19 +123,6 @@ export function cutRegionsWithHoles(
     }
   });
   return extrude(thickness * 2, thickness, s).remove().scope(target);
-}
-
-/**
- * Cut a 2D polygon (with optional nested hole loops) cleanly through `target` using
- * FluidCAD's scoped `extrude(...).remove().scope(target)`, preserving inner islands.
- */
-export function cutPolygonWithHoles(
-  target: ISceneObject,
-  exterior: readonly Point2D[],
-  holes: readonly (readonly Point2D[])[],
-  thickness: number,
-): ISceneObject {
-  return cutRegionsWithHoles(target, [{ exterior, holes }], thickness);
 }
 
 export type SketchShape2D =
@@ -319,48 +302,4 @@ export function cutSubtractiveBatches(
     body = extrude(h * 2, h, s).remove().scope(body);
   }
   return body;
-}
-
-/**
- * Extrude an oriented 2D rectangle.
- * When `throughCut` is true, extrudes from `-height` to `+2 * height` to cleanly cut through a panel.
- * Otherwise extrudes from `0` to `height`.
- */
-export function extrudeOrientedRect(
-  originX: number,
-  originY: number,
-  angleDeg: number,
-  localX: number,
-  localY: number,
-  width: number,
-  height: number,
-  extrudeThickness: number,
-  throughCut = false,
-): ISceneObject {
-  const shape = orientedRectShape(originX, originY, angleDeg, localX, localY, width, height, extrudeThickness);
-  const s = sketch('xy', () => {
-    drawSketchShape2D(shape);
-  });
-
-  if (throughCut) {
-    return extrude(extrudeThickness * 2, extrudeThickness, s).new();
-  }
-  return extrude(extrudeThickness, s).new();
-}
-
-export function extrudeCircle(
-  x: number,
-  y: number,
-  radius: number,
-  extrudeThickness: number,
-  throughCut = false,
-): ISceneObject {
-  const shape = circleShape(x, y, radius, extrudeThickness);
-  const s = sketch('xy', () => {
-    drawSketchShape2D(shape);
-  });
-  if (throughCut) {
-    return extrude(extrudeThickness * 2, extrudeThickness, s).new();
-  }
-  return extrude(extrudeThickness, s).new();
 }

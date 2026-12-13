@@ -18,7 +18,7 @@ export interface SvgPoint {
   y: number;
 }
 
-export interface SvgDocumentFrame {
+interface SvgDocumentFrame {
   vbX: number;
   vbY: number;
   scaleX: number;
@@ -86,7 +86,7 @@ export function parseSvgDocument(svgText: string): { root: Svg; prolog: string }
   return { root: parsed as Svg, prolog };
 }
 
-export function serializeSvgDocument(root: Svg, prolog = ''): string {
+function serializeSvgDocument(root: Svg, prolog = ''): string {
   return `${prolog}${root.svg()}\n`;
 }
 

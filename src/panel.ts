@@ -27,7 +27,7 @@ import type {
 /** Small outward overhang so edge slits break cleanly through the panel boundary. */
 const SLIT_EDGE_OVERHANG = 0.01;
 
-export const PART_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const PART_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 export const PART_ID_PROPERTY = 'lasercutPartId';
 export const FLIP_FOR_CUT_PROPERTY = 'lasercutFlipForCut';
 export const MATERIAL_PROPERTY = 'lasercutMaterial';
@@ -160,7 +160,6 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
   // assembly instances carry material, partId, and flipForCut natively through instance.properties.
   const sceneManager = getSceneManager();
   const activePart = sceneManager?.currentScene?.getActivePart?.() as {
-    partName?: string;
     sourceLocation?: { filePath?: string };
   } | null;
   if (activePart) {
@@ -223,8 +222,7 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
 
   if (svgCutouts.length > 0) {
     const searchDirs: string[] = [];
-    const partFile = (activePart as { sourceLocation?: { filePath?: string } } | null)
-      ?.sourceLocation?.filePath;
+    const partFile = activePart?.sourceLocation?.filePath;
     if (partFile) {
       searchDirs.push(dirname(partFile));
     }

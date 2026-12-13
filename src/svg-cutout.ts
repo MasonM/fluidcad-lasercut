@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import type { ISceneObject } from 'fluidcad/core';
-import { cutPolygonWithHoles, cutRegionsWithHoles } from './geometry.js';
+import { cutRegionsWithHoles } from './geometry.js';
 import { extractSvgContours, parseSvgDocument, resolveSvgDocumentFrame, type SvgPoint } from './svg.js';
 import type { Point2D, SvgCutout, SvgCutoutOptions } from './types.js';
 
@@ -339,9 +339,7 @@ export function applySvgCutout(
 ): ISceneObject {
   const regions = parseSvgCutoutPolygons(cutout, searchDirs);
   if (regions.length <= 1) {
-    return regions.length === 1
-      ? cutPolygonWithHoles(target, regions[0].exterior, regions[0].holes, panelThickness)
-      : target;
+    return cutRegionsWithHoles(target, regions, panelThickness);
   }
 
   // Group non-crossing regions into batches so disjoint contours (e.g. decorative rosettes)

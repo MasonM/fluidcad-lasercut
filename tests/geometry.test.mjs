@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   boundsOfPoints,
+  circleShape,
   cleanPolygonPoints,
+  cutSubtractiveBatches,
   directionToAngle,
-  extrudeCircle,
-  extrudeOrientedRect,
+  extrudeAdditiveBatches,
   extrudePolygon,
+  orientedRectShape,
+  packDisjointBatches,
   transformPoint2D,
 } from '../dist/geometry.js';
 import { assertClose, assertValidScene, render, setupOC, singleSolidProps } from './setup.mjs';
@@ -136,9 +139,9 @@ describe('geometry primitives (OCCT)', () => {
     });
   });
 
-  describe('extrudeOrientedRect', () => {
-    it('extrudes an axis-aligned rectangle from z=0..thickness when throughCut is false', () => {
-      extrudeOrientedRect(10, 20, 0, -5, 0, 10, 6, 3, false);
+  describe('batched 2D shapes (orientedRectShape, circleShape, extrudeAdditiveBatches, cutSubtractiveBatches)', () => {
+    it('extrudes an axis-aligned rectangle from z=0..thickness', () => {
+      extrudeAdditiveBatches([orientedRectShape(10, 20, 0, -5, 0, 10, 6, 3)]);
       render();
       assertValidScene(undefined, 1);
 
@@ -152,19 +155,8 @@ describe('geometry primitives (OCCT)', () => {
       assertClose(props.volumeMm3, 10 * 6 * 3, 0.5);
     });
 
-    it('extrudes from z=-thickness..2*thickness when throughCut is true', () => {
-      extrudeOrientedRect(0, 0, 0, 0, 0, 10, 8, 3, true);
-      render();
-      assertValidScene(undefined, 1);
-
-      const props = singleSolidProps();
-      assertClose(props.boundingBox.min.z, -3);
-      assertClose(props.boundingBox.max.z, 6);
-      assertClose(props.volumeMm3, 10 * 8 * 9, 0.5);
-    });
-
-    it('rotates the rectangle by 45 degrees while preserving volume', () => {
-      extrudeOrientedRect(0, 0, 45, 0, 0, 10, 10, 2, false);
+    it('rotates an oriented rectangle by 45 degrees while preserving volume', () => {
+      extrudeAdditiveBatches([orientedRectShape(0, 0, 45, 0, 0, 10, 10, 2)]);
       render();
       assertValidScene(undefined, 1);
 
@@ -176,27 +168,42 @@ describe('geometry primitives (OCCT)', () => {
       assertClose(props.boundingBox.max.y, diag, 0.05);
       assertClose(props.volumeMm3, 10 * 10 * 2, 0.5);
     });
-  });
 
-  describe('extrudeCircle', () => {
-    it('interprets input as radius (not diameter) and handles throughCut', () => {
-      extrudeCircle(15, 25, 5, 3, true);
+    it('packs disjoint shapes into one batch and separates overlapping shapes', () => {
+      const batches = packDisjointBatches([
+        orientedRectShape(0, 0, 0, 0, 0, 10, 10, 3),
+        orientedRectShape(20, 0, 0, 0, 0, 10, 10, 3),
+        orientedRectShape(5, 0, 0, 0, 0, 10, 10, 3),
+      ]);
+      assert.equal(batches.length, 2);
+      assert.equal(batches[0].length, 2);
+      assert.equal(batches[1].length, 1);
+    });
+
+    it('cuts disjoint circles and rectangles through a base solid via cutSubtractiveBatches', () => {
+      const base = extrudePolygon(
+        [
+          [0, 0],
+          [40, 0],
+          [40, 30],
+          [0, 30],
+        ],
+        3,
+      );
+      cutSubtractiveBatches(base, [
+        circleShape(12, 15, 5, 3),
+        orientedRectShape(25, 10, 0, 0, 0, 8, 10, 3),
+      ]);
       render();
       assertValidScene(undefined, 1);
 
       const props = singleSolidProps();
-      assertClose(props.boundingBox.min.x, 10);
-      assertClose(props.boundingBox.max.x, 20);
-      assertClose(props.boundingBox.min.y, 20);
-      assertClose(props.boundingBox.max.y, 30);
-      assertClose(props.boundingBox.min.z, -3);
-      assertClose(props.boundingBox.max.z, 6);
-      assertClose(props.volumeMm3, Math.PI * 25 * 9, 1);
+      assertClose(props.volumeMm3, (40 * 30 - Math.PI * 25 - 8 * 10) * 3, 1);
     });
 
-    it('rejects non-positive radii', () => {
-      assert.throws(() => extrudeCircle(0, 0, 0, 3), /positive/i);
-      assert.throws(() => extrudeCircle(0, 0, -2, 3), /positive/i);
+    it('rejects non-positive circle radii', () => {
+      assert.throws(() => circleShape(0, 0, 0, 3), /positive/i);
+      assert.throws(() => circleShape(0, 0, -2, 3), /positive/i);
     });
   });
 });

@@ -1,6 +1,5 @@
 export { lasercutout, lasercutoutSquare, MATERIAL_PROPERTY } from './panel.js';
 export { lasercutBend } from './bend.js';
-export { isFlatExport, shouldUnbendForFlat } from './context.js';
 export { lasercutoutBox } from './box.js';
 export { processFlatSvg, processFlatSvgsByMaterial } from './postprocess-svg.js';
 export { FLUIDCAD_METADATA_ID, parseFluidCadSvg } from './svg-compose.js';

@@ -15,10 +15,11 @@ import {
 } from '../dist/index.js';
 import {
   exactPlacedBounds2D,
-  extractExteriorPolygon,
+  extractExteriorPolygonFromElement,
   injectPanelOffsets,
   nestPanels,
 } from '../dist/pack.js';
+import { parseSvgDocument } from '../dist/svg.js';
 import { assertClose, exportCurrentFlatSvg, setupOC } from './setup.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -53,7 +54,13 @@ function boxesOverlap(a, b, tol = 1e-6) {
 }
 
 describe('packing & SVG metadata (pure)', () => {
-  describe('extractExteriorPolygon', () => {
+  describe('extractExteriorPolygonFromElement', () => {
+    const extractFromSvg = (svg, bounds) => {
+      const { root } = parseSvgDocument(svg);
+      const scope = root.findOne('#visible') ?? root;
+      return extractExteriorPolygonFromElement(scope, root, { x: 0, y: bounds.maxY }, bounds);
+    };
+
     it('picks the largest exterior ring, ignores inner holes, and un-flips Y to model space', () => {
       const svg = `<?xml version="1.0"?>
 <svg viewBox="-5 -5 50 40">
@@ -63,7 +70,7 @@ describe('packing & SVG metadata (pure)', () => {
     <path d="M 0 30 L 40 30 L 40 0 L 0 0 Z"/>
   </g>
 </svg>`;
-      const poly = extractExteriorPolygon(svg, { minX: 0, minY: 0, maxX: 40, maxY: 30 });
+      const poly = extractFromSvg(svg, { minX: 0, minY: 0, maxX: 40, maxY: 30 });
       assert.equal(poly.length, 4);
       assertClose(polygonArea(poly), 1200, 1e-6);
       assertClose(Math.min(...poly.map((p) => p.y)), 0);
@@ -72,17 +79,17 @@ describe('packing & SVG metadata (pure)', () => {
 
     it('samples SVG arc commands and standalone circle exteriors accurately', () => {
       const circleSvg = `<svg><g id="visible"><circle cx="20" cy="10" r="10"/></g></svg>`;
-      const circlePoly = extractExteriorPolygon(circleSvg, { minX: 10, minY: 0, maxX: 30, maxY: 20 });
+      const circlePoly = extractFromSvg(circleSvg, { minX: 10, minY: 0, maxX: 30, maxY: 20 });
       assert.ok(circlePoly.length >= 16);
       assertClose(polygonArea(circlePoly), Math.PI * 100, 3);
 
       const arcSvg = `<svg><g id="visible"><path d="M 0 20 L 20 20 L 20 10 A 10 10 0 0 0 0 10 Z"/></g></svg>`;
-      const arcPoly = extractExteriorPolygon(arcSvg, { minX: 0, minY: 0, maxX: 20, maxY: 20 });
+      const arcPoly = extractFromSvg(arcSvg, { minX: 0, minY: 0, maxX: 20, maxY: 20 });
       assertClose(polygonArea(arcPoly), 200 + 0.5 * Math.PI * 100, 3);
     });
 
     it('falls back to bounding rectangle when SVG has no closed contours', () => {
-      const poly = extractExteriorPolygon('<svg></svg>', { minX: 5, minY: 10, maxX: 25, maxY: 30 });
+      const poly = extractFromSvg('<svg></svg>', { minX: 5, minY: 10, maxX: 25, maxY: 30 });
       assert.equal(poly.length, 4);
       assertClose(polygonArea(poly), 400);
     });

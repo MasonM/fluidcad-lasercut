@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { FluidCadServer, LocalSceneHost } from 'fluidcad/server/api';
-import { exportFlatSvg } from '../dist/index.js';
+import { processFlatSvg } from '../dist/index.js';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const EXAMPLES_DIR = resolve(ROOT, 'examples');
@@ -512,15 +512,17 @@ function addCardBackgroundToSvg(svg, maxDisplayWidthPx = 760) {
   return out;
 }
 
-async function renderFlatSvgPreview(entryFile, outName, { pack = false, spacing = 3, strokeWidth = 0.6, margin = 6, maxWidth = 760 } = {}) {
-  const result = await exportFlatSvg({
-    workspace: EXAMPLES_DIR,
-    entry: entryFile,
-    pack,
-    spacing,
-    strokeWidth,
-    margin,
-  });
+async function renderFlatSvgPreview(server, entryFile, outName, { pack = false, spacing = 3, strokeWidth = 0.6, margin = 6, maxWidth = 760 } = {}) {
+  const absEntry = resolve(EXAMPLES_DIR, entryFile);
+  await server.processFile(absEntry, true);
+  const outcome = server.exportAssembly({ format: 'svg', plane: 'top', flat: true });
+  if (!outcome || !outcome.ok) {
+    throw new Error(`Flat SVG export failed for ${entryFile}: ${outcome?.reason ?? 'no active scene'}`);
+  }
+  const rawSvg = typeof outcome.data === 'string'
+    ? outcome.data
+    : Buffer.from(outcome.data).toString('utf8');
+  const result = processFlatSvg(rawSvg, { pack, spacing, strokeWidth, margin });
   const styled = addCardBackgroundToSvg(result.svg, maxWidth);
   const outPath = resolve(OUT_DIR, outName);
   writeFileSync(outPath, styled, 'utf8');
@@ -592,32 +594,32 @@ try {
     azimuthDeg: -38,
     elevationDeg: 25,
   });
+
+  // Render flat vs packed SVG previews for stand.assembly.js and packing.assembly.js
+  await renderFlatSvgPreview(server, 'stand.assembly.js', 'stand-packed.svg', {
+    pack: true,
+    spacing: 3,
+    strokeWidth: 0.9,
+    margin: 8,
+    maxWidth: 520,
+  });
+
+  await renderFlatSvgPreview(server, 'packing.assembly.js', 'packing-stacked.svg', {
+    pack: false,
+    spacing: 5,
+    strokeWidth: 0.7,
+    margin: 6,
+    maxWidth: 320,
+  });
+
+  await renderFlatSvgPreview(server, 'packing.assembly.js', 'packing-nested.svg', {
+    pack: true,
+    spacing: 2,
+    strokeWidth: 0.7,
+    margin: 6,
+    maxWidth: 460,
+  });
 } finally {
   server.closeCurrentFile();
   await host.server?.close();
 }
-
-// Render flat vs packed SVG previews for stand.assembly.js and packing.assembly.js
-await renderFlatSvgPreview('stand.assembly.js', 'stand-packed.svg', {
-  pack: true,
-  spacing: 3,
-  strokeWidth: 0.9,
-  margin: 8,
-  maxWidth: 520,
-});
-
-await renderFlatSvgPreview('packing.assembly.js', 'packing-stacked.svg', {
-  pack: false,
-  spacing: 5,
-  strokeWidth: 0.7,
-  margin: 6,
-  maxWidth: 320,
-});
-
-await renderFlatSvgPreview('packing.assembly.js', 'packing-nested.svg', {
-  pack: true,
-  spacing: 2,
-  strokeWidth: 0.7,
-  margin: 6,
-  maxWidth: 460,
-});

@@ -6,13 +6,11 @@ import { resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { insert, part } from 'fluidcad/core';
 import {
-  isFlatExport,
   lasercutBend,
   lasercutoutSquare,
   processFlatSvgsByMaterial,
   readPanelOffsets,
   readSvgSubpaths,
-  shouldUnbendForFlat,
 } from '../dist/index.js';
 import {
   assertClose,
@@ -24,29 +22,6 @@ import {
 } from './setup.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
-
-function withEnv(vars, fn) {
-  const saved = {};
-  for (const [k, v] of Object.entries(vars)) {
-    saved[k] = process.env[k];
-    if (v === undefined) {
-      delete process.env[k];
-    } else {
-      process.env[k] = v;
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) {
-        delete process.env[k];
-      } else {
-        process.env[k] = v;
-      }
-    }
-  }
-}
 
 describe('noJointPoints, livingHinges, and lasercutBend (OCCT)', () => {
   setupOC();
@@ -102,34 +77,27 @@ describe('noJointPoints, livingHinges, and lasercutBend (OCCT)', () => {
     );
   });
 
-  it('bends a panel around local Y in 3D preview and unbends when FLUIDCAD_LASERCUT_FLAT=1', () => {
+  it('bends a panel around local Y in 3D preview and leaves angle=0 flat', () => {
     const t = 3;
-    withEnv({ FLUIDCAD_LASERCUT_FLAT: undefined, FLUIDCAD_LASERCUT_UNBEND: undefined }, () => {
-      assert.equal(isFlatExport(), false);
-      assert.equal(shouldUnbendForFlat(), false);
-      const body = lasercutoutSquare({
-        thickness: t,
-        x: 60,
-        y: 20,
-        livingHinges: [{ x: 25, y: 0, width: 9, height: 20, pitch: 1.5, bridge: 4, slotWidth: 0.4 }],
-      });
-      lasercutBend(body, { thickness: t, x: 25, width: 9, angle: -45, steps: 8 });
-      render();
-      assertValidScene(undefined, 1);
-
-      const props = singleSolidProps();
-      assert.ok(props.boundingBox.max.z > 15, `Expected bent maxZ > 15, got ${props.boundingBox.max.z}`);
-      assert.ok(props.boundingBox.max.x < 58, `Expected bent maxX < 58, got ${props.boundingBox.max.x}`);
+    const body = lasercutoutSquare({
+      thickness: t,
+      x: 60,
+      y: 20,
+      livingHinges: [{ x: 25, y: 0, width: 9, height: 20, pitch: 1.5, bridge: 4, slotWidth: 0.4 }],
     });
+    lasercutBend(body, { thickness: t, x: 25, width: 9, angle: -45, steps: 8 });
+    render();
+    assertValidScene(undefined, 1);
 
-    withEnv({ FLUIDCAD_LASERCUT_FLAT: '1', FLUIDCAD_LASERCUT_UNBEND: '0' }, () => {
-      assert.equal(isFlatExport(), true);
-      assert.equal(shouldUnbendForFlat(), false);
-    });
+    const props = singleSolidProps();
+    assert.ok(props.boundingBox.max.z > 15, `Expected bent maxZ > 15, got ${props.boundingBox.max.z}`);
+    assert.ok(props.boundingBox.max.x < 58, `Expected bent maxX < 58, got ${props.boundingBox.max.x}`);
+
+    assert.equal(lasercutBend(body, { thickness: t, x: 25, width: 9, angle: 0, steps: 8 }), body);
   });
 });
 
-describe('multi-material post-processing, unbent export & readSvgSubpaths', () => {
+describe('multi-material post-processing & readSvgSubpaths', () => {
   setupOC({ assembly: true });
 
   let tempDir;
@@ -142,35 +110,32 @@ describe('multi-material post-processing, unbent export & readSvgSubpaths', () =
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('splits sheets by material, unbends lasercutBend under FLUIDCAD_LASERCUT_FLAT=1, and extracts subpaths', () => {
-    const flatSvg = withEnv({ FLUIDCAD_LASERCUT_FLAT: '1', FLUIDCAD_LASERCUT_UNBEND: undefined }, () => {
-      const thinStrip = part('Thin Strip', () => {
-        const thin = 3.2;
-        const body = lasercutoutSquare({
-          thickness: thin,
-          material: 'thin',
-          x: 70,
-          y: 16,
-          livingHinges: [{ x: 20, y: 0, width: 9, height: 16, pitch: 1.5, bridge: 3, slotWidth: 0.4 }],
-        });
-        lasercutBend(body, { thickness: thin, x: 20, width: 9, angle: -45, steps: 6 });
+  it('splits sheets by material (including a flat living-hinge strip) and extracts subpaths', () => {
+    const thinStrip = part('Thin Strip', () => {
+      const thin = 3.2;
+      lasercutoutSquare({
+        thickness: thin,
+        material: 'thin',
+        x: 70,
+        y: 16,
+        livingHinges: [{ x: 20, y: 0, width: 9, height: 16, pitch: 1.5, bridge: 3, slotWidth: 0.4 }],
       });
-
-      const thickPlate = part('Thick Plate', () => {
-        lasercutoutSquare({
-          thickness: 9.02,
-          material: 'thick',
-          x: 40,
-          y: 25,
-          circlesRemove: [{ radius: 4, x: 20, y: 12.5 }],
-        });
-      });
-
-      insert(thinStrip).grounded();
-      insert(thickPlate).translate(0, 40, 0).grounded();
-
-      return exportCurrentFlatSvg('multi-sheet');
     });
+
+    const thickPlate = part('Thick Plate', () => {
+      lasercutoutSquare({
+        thickness: 9.02,
+        material: 'thick',
+        x: 40,
+        y: 25,
+        circlesRemove: [{ radius: 4, x: 20, y: 12.5 }],
+      });
+    });
+
+    insert(thinStrip).grounded();
+    insert(thickPlate).translate(0, 40, 0).grounded();
+
+    const flatSvg = exportCurrentFlatSvg('multi-sheet');
 
     const { sheets } = processFlatSvgsByMaterial(flatSvg, { pack: true, margin: 0 });
     assert.deepEqual(Object.keys(sheets).sort(), ['thick', 'thin']);
