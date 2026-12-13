@@ -1,17 +1,20 @@
 import { dirname } from 'node:path';
 import { getSceneManager } from 'fluidcad';
-import { color as applyColor, extrude, fuse, property, sketch, subtract } from 'fluidcad/core';
+import { color as applyColor, extrude, fuse, property, sketch } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
 import {
   boundsOfPoints,
+  circleShape,
+  cutSubtractiveBatches,
   directionToAngle,
-  extrudeCircle,
-  extrudeOrientedRect,
+  extrudeAdditiveBatches,
   extrudePolygon,
+  orientedRectShape,
+  type SketchShape2D,
 } from './geometry.js';
-import { buildFingerJointSolids } from './joints/finger-joint.js';
-import { buildSimpleTab, buildSimpleTabHole } from './joints/simple-tab.js';
+import { buildFingerJointShapes } from './joints/finger-joint.js';
+import { buildSimpleTabHoleShape, buildSimpleTabShape } from './joints/simple-tab.js';
 import { applySvgCutout } from './svg-cutout.js';
 import type {
   Cutout,
@@ -29,7 +32,7 @@ export const PART_ID_PROPERTY = 'lasercutPartId';
 export const FLIP_FOR_CUT_PROPERTY = 'lasercutFlipForCut';
 export const MATERIAL_PROPERTY = 'lasercutMaterial';
 
-function buildSlit(slit: Slit, panelThickness: number): ISceneObject {
+function buildSlitShape(slit: Slit, panelThickness: number): SketchShape2D {
   const width = slit.thickness ?? panelThickness;
   if (width <= 0) {
     throw new Error(`Slit thickness must be positive, got ${width}.`);
@@ -38,7 +41,7 @@ function buildSlit(slit: Slit, panelThickness: number): ISceneObject {
     throw new Error(`Slit length must be positive, got ${slit.length}.`);
   }
   const angle = directionToAngle(slit.direction);
-  return extrudeOrientedRect(
+  return orientedRectShape(
     slit.x,
     slit.y,
     angle,
@@ -47,15 +50,14 @@ function buildSlit(slit: Slit, panelThickness: number): ISceneObject {
     width,
     slit.length + SLIT_EDGE_OVERHANG,
     panelThickness,
-    true,
   );
 }
 
-function buildCutout(cutout: Cutout, panelThickness: number): ISceneObject {
+function buildCutoutShape(cutout: Cutout, panelThickness: number): SketchShape2D {
   if (cutout.width <= 0 || cutout.height <= 0) {
     throw new Error(`Cutout dimensions must be positive, got ${cutout.width}x${cutout.height}.`);
   }
-  return extrudeOrientedRect(
+  return orientedRectShape(
     cutout.x,
     cutout.y,
     cutout.rotation ?? 0,
@@ -64,7 +66,6 @@ function buildCutout(cutout: Cutout, panelThickness: number): ISceneObject {
     cutout.width,
     cutout.height,
     panelThickness,
-    true,
   );
 }
 
@@ -181,36 +182,39 @@ export function lasercutout(options: LasercutoutOptions): ISceneObject | null {
   if (noJointPoints && noJointPoints.length > 0) {
     additives.push(extrudePolygon(noJointPoints, thickness));
   }
+  const additiveShapes: SketchShape2D[] = [];
   for (const joint of fingerJoints) {
-    additives.push(...buildFingerJointSolids(joint, thickness, bounds));
+    additiveShapes.push(...buildFingerJointShapes(joint, thickness, bounds));
   }
   for (const tab of simpleTabs) {
-    additives.push(buildSimpleTab(tab, thickness));
+    additiveShapes.push(buildSimpleTabShape(tab, thickness));
   }
   for (const circle of circlesAdd) {
-    additives.push(extrudeCircle(circle.x, circle.y, circle.radius, thickness, false));
+    additiveShapes.push(circleShape(circle.x, circle.y, circle.radius, thickness));
+  }
+  if (additiveShapes.length > 0) {
+    additives.push(...extrudeAdditiveBatches(additiveShapes));
   }
 
   if (additives.length > 0) {
     body = fuse(body, ...additives);
   }
 
-  const subtracts: ISceneObject[] = [];
+  const subtractiveShapes: SketchShape2D[] = [];
   for (const hole of simpleTabHoles) {
-    subtracts.push(buildSimpleTabHole(hole, thickness));
+    subtractiveShapes.push(buildSimpleTabHoleShape(hole, thickness));
   }
   for (const circle of circlesRemove) {
-    subtracts.push(extrudeCircle(circle.x, circle.y, circle.radius, thickness, true));
+    subtractiveShapes.push(circleShape(circle.x, circle.y, circle.radius, thickness));
   }
   for (const slit of slits) {
-    subtracts.push(buildSlit(slit, thickness));
+    subtractiveShapes.push(buildSlitShape(slit, thickness));
   }
   for (const cutout of cutouts) {
-    subtracts.push(buildCutout(cutout, thickness));
+    subtractiveShapes.push(buildCutoutShape(cutout, thickness));
   }
-
-  for (const tool of subtracts) {
-    body = subtract(body, tool);
+  if (subtractiveShapes.length > 0) {
+    body = cutSubtractiveBatches(body, subtractiveShapes);
   }
 
   for (const hinge of livingHinges) {

@@ -1,15 +1,14 @@
-import type { ISceneObject } from 'fluidcad/core';
-import { directionToAngle, extrudeOrientedRect } from '../geometry.js';
+import { directionToAngle, orientedRectShape, type SketchShape2D } from '../geometry.js';
 import type { Bounds2D, FingerJoint } from '../types.js';
 
 /** Small inward overlap so protruding fingers fuse cleanly with the panel edge. */
 const FINGER_OVERLAP = 0.01;
 
-export function buildFingerJointSolids(
+export function buildFingerJointShapes(
   joint: FingerJoint,
   thickness: number,
   bounds: Bounds2D,
-): ISceneObject[] {
+): SketchShape2D[] {
   if (!Number.isInteger(joint.fingers) || joint.fingers < 1) {
     throw new Error(`FingerJoint.fingers must be a positive integer, got ${joint.fingers}.`);
   }
@@ -46,12 +45,12 @@ export function buildFingerJointSolids(
 
   const pitch = span / joint.fingers;
   const fingerWidth = pitch / 2;
-  const solids: ISceneObject[] = [];
+  const shapes: SketchShape2D[] = [];
 
   for (let p = 0; p < joint.fingers; p++) {
     const localX = pitch * p + (joint.startWithTab ? 0 : fingerWidth);
-    solids.push(
-      extrudeOrientedRect(
+    shapes.push(
+      orientedRectShape(
         originX,
         originY,
         angle,
@@ -60,10 +59,9 @@ export function buildFingerJointSolids(
         fingerWidth,
         depth + FINGER_OVERLAP,
         height,
-        false,
       ),
     );
   }
 
-  return solids;
+  return shapes;
 }

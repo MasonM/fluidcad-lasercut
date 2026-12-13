@@ -1,11 +1,10 @@
-import type { ISceneObject } from 'fluidcad/core';
-import { directionToAngle, extrudeOrientedRect } from '../geometry.js';
+import { directionToAngle, orientedRectShape, type SketchShape2D } from '../geometry.js';
 import type { SimpleTab, SimpleTabHole } from '../types.js';
 
-export function buildSimpleTab(tab: SimpleTab, thickness: number): ISceneObject {
+export function buildSimpleTabShape(tab: SimpleTab, thickness: number): SketchShape2D {
   const [width, depth, height] = tab.dimensions ?? [thickness, thickness, thickness];
   const angle = directionToAngle(tab.direction);
-  return extrudeOrientedRect(
+  return orientedRectShape(
     tab.x,
     tab.y,
     angle,
@@ -14,14 +13,13 @@ export function buildSimpleTab(tab: SimpleTab, thickness: number): ISceneObject 
     width,
     depth,
     height,
-    false,
   );
 }
 
-export function buildSimpleTabHole(hole: SimpleTabHole, thickness: number): ISceneObject {
+export function buildSimpleTabHoleShape(hole: SimpleTabHole, thickness: number): SketchShape2D {
   const [width, depth, height] = hole.dimensions ?? [thickness, thickness, thickness];
   if (hole.direction === 'mid') {
-    return extrudeOrientedRect(
+    return orientedRectShape(
       hole.x,
       hole.y,
       hole.rotation ?? 0,
@@ -30,12 +28,11 @@ export function buildSimpleTabHole(hole: SimpleTabHole, thickness: number): ISce
       width,
       depth,
       height,
-      true,
     );
   }
   // Matches lasercut.scad: rotate(angle - 180) translate([-w/2, -d]) => extends +d along `direction`.
   const angle = directionToAngle(hole.direction);
-  return extrudeOrientedRect(
+  return orientedRectShape(
     hole.x,
     hole.y,
     angle,
@@ -44,6 +41,5 @@ export function buildSimpleTabHole(hole: SimpleTabHole, thickness: number): ISce
     width,
     depth,
     height,
-    true,
   );
 }
