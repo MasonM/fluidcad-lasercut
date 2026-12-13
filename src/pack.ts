@@ -115,6 +115,111 @@ function rectRing(minX: number, minY: number, maxX: number, maxY: number): Packe
   ];
 }
 
+function convexHullCCW(pts: readonly PackerPoint2D[]): PackerPoint2D[] {
+  const sorted = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
+  if (sorted.length <= 3) return ensureCCW(sorted);
+  const cross = (o: PackerPoint2D, a: PackerPoint2D, b: PackerPoint2D) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: PackerPoint2D[] = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper: PackerPoint2D[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+/**
+ * Conservatively decimate a CCW convex polygon outward to at most `maxVerts`
+ * vertices by collapsing the edge whose two adjacent lines intersect outside
+ * the hull with minimum added triangle area. The result strictly encloses the
+ * input hull.
+ */
+function decimateConvexHullOutward(hull: readonly PackerPoint2D[], maxVerts: number): PackerPoint2D[] {
+  const pts = hull.slice();
+  while (pts.length > maxVerts) {
+    const n = pts.length;
+    let bestIdx = -1;
+    let bestArea = Infinity;
+    let bestPt: PackerPoint2D | null = null;
+    for (let i = 0; i < n; i++) {
+      const p0 = pts[(i - 1 + n) % n];
+      const p1 = pts[i];
+      const p2 = pts[(i + 1) % n];
+      const p3 = pts[(i + 2) % n];
+      // Rays: p0 -> p1 (dir d1) and p3 -> p2 (dir d2 = p2 - p3)
+      const d1x = p1.x - p0.x;
+      const d1y = p1.y - p0.y;
+      const d2x = p2.x - p3.x;
+      const d2y = p2.y - p3.y;
+      // Solve p1 + t*d1 = p2 + u*d2 => t*d1 - u*d2 = p2 - p1
+      const det = d1x * -d2y - d1y * -d2x;
+      if (Math.abs(det) < 1e-9) continue;
+      const rx = p2.x - p1.x;
+      const ry = p2.y - p1.y;
+      const t = (rx * -d2y - ry * -d2x) / det;
+      const u = (d1x * ry - d1y * rx) / det;
+      if (t <= 0 || u <= 0) continue;
+      const ix = p1.x + t * d1x;
+      const iy = p1.y + t * d1y;
+      // Area of added outer triangle (p1, I, p2)
+      const triArea = Math.abs((ix - p1.x) * (p2.y - p1.y) - (iy - p1.y) * (p2.x - p1.x)) / 2;
+      if (triArea < bestArea) {
+        bestArea = triArea;
+        bestIdx = i;
+        bestPt = { x: ix, y: iy };
+      }
+    }
+    if (bestIdx === -1 || !bestPt) break;
+    const nextIdx = (bestIdx + 1) % n;
+    if (nextIdx === 0) {
+      pts[bestIdx] = bestPt;
+      pts.shift();
+    } else {
+      pts.splice(bestIdx, 2, bestPt);
+    }
+  }
+  return pts;
+}
+
+/**
+ * Conservatively simplify a high-vertex polygon strictly outward before NFP
+ * nesting so finger-joint notches and densely tessellated arcs don't cause
+ * quadratic blowup in `solveIrregular`. Genuinely concave shapes (like L-shaped
+ * keys) keep their exact outline so they still interlock tightly.
+ */
+function simplifyForIrregularNesting(ring: readonly PackerPoint2D[]): PackerPoint2D[] {
+  if (ring.length <= 16) return ring.slice();
+  const polyArea = Math.abs(signedArea(ring));
+  const box = boundsOfRing(ring);
+  const boxArea = (box.maxX - box.minX) * (box.maxY - box.minY);
+  if (boxArea > 0 && polyArea / boxArea >= 0.85) {
+    return rectRing(box.minX, box.minY, box.maxX, box.maxY);
+  }
+  const hull = convexHullCCW(ring);
+  const hullArea = Math.abs(signedArea(hull));
+  // If the convex hull adds little area (e.g. finger joints or curved arch with small tabs),
+  // use a compact outward hull so NFP complexity stays O(1) while strictly enclosing the part.
+  if (hullArea <= polyArea * 1.35 || (hull.length > 24 && hullArea <= boxArea * 0.9)) {
+    const compact = hull.length > 12 ? decimateConvexHullOutward(hull, 12) : hull;
+    if (compact.length < ring.length) {
+      return compact;
+    }
+  }
+  return ring.slice();
+}
+
 function transformRing(
   pts: readonly PackerPoint2D[],
   x: number,
@@ -480,7 +585,16 @@ export function nestPanels(items: readonly NestItemInput[], spacing = DEFAULT_PA
 
     const demands: IrregularDemand[] = workingContours.map((vertices, idx) => ({
       name: String(idx),
-      shape: { components: [{ exterior: { kind: 'polygon', vertices } }] },
+      shape: {
+        components: [
+          {
+            exterior: {
+              kind: 'polygon',
+              vertices: items[idx].fixedOrientation ? vertices : simplifyForIrregularNesting(vertices),
+            },
+          },
+        ],
+      },
       quantity: 1,
       allowed_rotations: items[idx].fixedOrientation
         ? [{ start: 0, end: 0 }]
