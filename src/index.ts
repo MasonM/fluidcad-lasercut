@@ -1,9 +1,9 @@
-export { fingerJoint } from '../features/finger-joint.feature.js';
-export { livingHinge } from '../features/living-hinge.feature.js';
-export { bendSheet } from '../features/bend-sheet.feature.js';
-export type { FingerJointFeatureOptions } from '../features/finger-joint.feature.js';
-export type { LivingHingeFeatureOptions } from '../features/living-hinge.feature.js';
-export type { BendSheetFeatureOptions } from '../features/bend-sheet.feature.js';
+export { fingerJoint } from '../hub/features/finger-joint.feature.js';
+export { livingHinge } from '../hub/features/living-hinge.feature.js';
+export { bendSheet } from '../hub/features/bend-sheet.feature.js';
+export type { FingerJointFeatureOptions } from '../hub/features/finger-joint.feature.js';
+export type { LivingHingeFeatureOptions } from '../hub/features/living-hinge.feature.js';
+export type { BendSheetFeatureOptions } from '../hub/features/bend-sheet.feature.js';
 
 export { extrudePolygon } from './geometry.js';
 export {

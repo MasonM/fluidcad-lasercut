@@ -352,7 +352,7 @@ console.log(readPanelOffsets(svg)); // { faceplate: [dx, dy] }
 
 ## API Reference
 
-### Custom Features (`features/*.feature.js`, also re-exported from `fluidcad-lasercut`)
+### Custom Features (`hub/features/*.feature.js`, also re-exported from `fluidcad-lasercut`)
 
 - **`fingerJoint(face, { fingers?, startWithTab?, depth? })`** — FluidCAD tool feature (`operations: ['add', 'new', 'remove']`) adding interlocking fingers or cutting mating notches along a picked planar edge face. Use `.new()` + `fuse()` when adding finger joints to multiple adjacent edges of the same base panel.
 - **`livingHinge(face, { x?, y?, width?, height?, pitch?, bridge?, slotWidth?, depth? })`** — FluidCAD tool feature (`operations: ['remove']`) cutting alternating flexible kerf slots across a bend zone on a picked planar sheet face.
@@ -385,6 +385,8 @@ npm run build
 npm test
 # Regenerate README images from ./examples/:
 node scripts/render-readme-images.mjs
+# Pack / publish the FluidCAD Hub package (@masonm/lasercut):
+(cd hub && npx fluidcad pack)
 ```
 
 ## License

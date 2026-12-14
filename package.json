@@ -13,11 +13,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./features/*": "./features/*"
+    "./features/*": "./hub/features/*"
   },
   "files": [
     "dist",
-    "features",
+    "hub/features",
     "README.md",
     "LICENSE"
   ],
