@@ -1,5 +1,6 @@
-import { insert, part } from 'fluidcad/core';
-import { lasercutoutSquare } from '../dist/index.js';
+import { extrude, insert, part, sketch } from 'fluidcad/core';
+import { rect } from 'fluidcad/shapes';
+import { addTabs, cutTabHoles } from '../dist/index.js';
 
 const thickness = 3.1;
 const x = 50;
@@ -7,26 +8,20 @@ const y = 80;
 const wallHeight = 55;
 
 export const tabPanel = part('Tab Panel', () => {
-  lasercutoutSquare({
-    thickness,
-    x,
-    y,
-    simpleTabs: [
-      { direction: 'up', x: x / 2, y },
-      { direction: 'down', x: x / 2, y: 0 },
-    ],
-  });
+  sketch('xy', () => rect([0, 0], x, y));
+  const body = extrude(thickness);
+  addTabs(body, thickness, [
+    { direction: 'up', x: x / 2, y },
+    { direction: 'down', x: x / 2, y: 0 },
+  ]);
 });
 
 export const slotPanel = part('Slot Panel', () => {
-  lasercutoutSquare({
-    thickness,
-    x,
-    y: wallHeight,
-    simpleTabHoles: [
-      { direction: 'mid', x: x / 2 - thickness / 2, y: 15 },
-    ],
-  });
+  sketch('xy', () => rect([0, 0], x, wallHeight));
+  const body = extrude(thickness);
+  cutTabHoles(body, thickness, [
+    { direction: 'mid', x: x / 2 - thickness / 2, y: 15 },
+  ]);
 });
 
 // Left pair: exploded to show the tab and matching slot

@@ -1,5 +1,6 @@
-import { part } from 'fluidcad/core';
-import { lasercutoutSquare } from '../dist/index.js';
+import { extrude, part, sketch } from 'fluidcad/core';
+import { rect } from 'fluidcad/shapes';
+import { cutSvg } from '../dist/index.js';
 
 const thickness = 3.1;
 
@@ -9,17 +10,12 @@ const leafSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="24mm" height="24
 </svg>`;
 
 export const decorativePanel = part('Decorative Panel', () => {
-  lasercutoutSquare({
-    thickness,
-    x: 110,
-    y: 55,
-    svgCutouts: [
-      // External .svg file resolved relative to this script
-      { file: './assets/star.svg', x: 10, y: 15.5 },
-      // Same .svg file scaled and rotated
-      { file: './assets/star.svg', x: 46, y: 20, scale: 0.75, rotation: 18 },
-      // Inline SVG markup with Bézier curves
-      { svg: leafSvg, x: 76, y: 15.5 },
-    ],
-  });
+  sketch('xy', () => rect([0, 0], 110, 55));
+  let body = extrude(thickness);
+  // External .svg file resolved relative to this script
+  body = cutSvg(body, thickness, { file: './assets/star.svg', x: 10, y: 15.5 });
+  // Same .svg file scaled and rotated
+  body = cutSvg(body, thickness, { file: './assets/star.svg', x: 46, y: 20, scale: 0.75, rotation: 18 });
+  // Inline SVG markup with Bézier curves
+  cutSvg(body, thickness, { svg: leafSvg, x: 76, y: 15.5 });
 });

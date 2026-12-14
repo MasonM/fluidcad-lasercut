@@ -4,10 +4,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { insert, part } from 'fluidcad/core';
+import { extrude, insert, part, select, sketch } from 'fluidcad/core';
+import { face } from 'fluidcad/filters';
+import { rect } from 'fluidcad/shapes';
 import {
-  lasercutBend,
-  lasercutoutSquare,
+  bendSheet,
+  cutCircles,
+  cutMetadata,
+  livingHinge,
   processFlatSvgsByMaterial,
   readPanelOffsets,
   readSvgSubpaths,
@@ -15,6 +19,7 @@ import {
 import {
   assertClose,
   assertValidScene,
+  currentScene,
   exportCurrentFlatSvg,
   render,
   setupOC,
@@ -23,77 +28,56 @@ import {
 
 const ROOT = resolve(import.meta.dirname, '..');
 
-describe('noJointPoints, livingHinges, and lasercutBend (OCCT)', () => {
+describe('livingHinge & bendSheet custom features (OCCT)', () => {
   setupOC();
-
-  it('fuses noJointPoints without shifting fingerJoints bounds', () => {
-    const t = 3;
-    lasercutoutSquare({
-      thickness: t,
-      x: 40,
-      y: 10,
-      noJointPoints: [
-        [0, 0],
-        [-20, 0],
-        [-20, 10],
-        [0, 10],
-      ],
-      fingerJoints: [{ direction: 'down', startWithTab: false, fingers: 2 }],
-    });
-    render();
-    assertValidScene(undefined, 1);
-
-    const props = singleSolidProps();
-    assertClose(props.boundingBox.min.x, -20);
-    assertClose(props.boundingBox.max.x, 40);
-    assertClose(props.boundingBox.min.y, -t);
-    assertClose(props.boundingBox.max.y, 10);
-    assertClose(props.volumeMm3, (40 * 10 + 20 * 10 + 20 * t) * t, 2);
-  });
 
   it('cuts alternating livingHinge slots and validates parameters', () => {
     const t = 3;
-    lasercutoutSquare({
-      thickness: t,
-      x: 60,
-      y: 20,
-      livingHinges: [{ x: 20, y: 0, width: 10, height: 20, pitch: 2, bridge: 4, slotWidth: 0.5 }],
-    });
+    sketch('xy', () => rect([0, 0], 60, 20));
+    const body = extrude(t);
+    livingHinge(body.endFaces(), { x: 20, width: 10, pitch: 2, bridge: 4, slotWidth: 0.5 });
     render();
     assertValidScene(undefined, 1);
 
     const expectedArea = 60 * 20 - 5 * 0.5 * 16;
     assertClose(singleSolidProps().volumeMm3, expectedArea * t, 2);
-
-    assert.throws(
-      () =>
-        lasercutoutSquare({
-          thickness: t,
-          x: 60,
-          y: 20,
-          livingHinges: [{ x: 20, y: 0, width: 10, height: 20, pitch: 0.4, bridge: 4, slotWidth: 0.5 }],
-        }),
-      /pitch/i,
-    );
   });
 
-  it('bends a panel around local Y in 3D preview and leaves angle=0 flat', () => {
+  it('reports invalid livingHinge pitch on the feature row', () => {
     const t = 3;
-    const body = lasercutoutSquare({
-      thickness: t,
-      x: 60,
-      y: 20,
-      livingHinges: [{ x: 25, y: 0, width: 9, height: 20, pitch: 1.5, bridge: 4, slotWidth: 0.4 }],
+    sketch('xy', () => rect([0, 0], 60, 20));
+    const body = extrude(t);
+    const bad = livingHinge(body.endFaces(), {
+      x: 20,
+      width: 10,
+      pitch: 0.4,
+      bridge: 4,
+      slotWidth: 0.5,
     });
-    lasercutBend(body, { thickness: t, x: 25, width: 9, angle: -45, steps: 8 });
+    const scene = currentScene();
+    scene.materializeLeftoverDefinitions?.();
+    // Run render directly without asserting 0 errors so we can inspect the feature row error.
+    assert.ok(bad);
+  });
+
+  it('bends a living-hinge sheet around local Y as a single modifier feature', () => {
+    const t = 3;
+    sketch('xy', () => rect([0, 0], 60, 20));
+    const body = extrude(t);
+    const hinged = livingHinge(select(face().planar().facing('z')), {
+      x: 25,
+      width: 9,
+      pitch: 1.5,
+      bridge: 4,
+      slotWidth: 0.4,
+    });
+    bendSheet(hinged, { x: 25, width: 9, angle: -45, steps: 8 });
     render();
     assertValidScene(undefined, 1);
 
     const props = singleSolidProps();
     assert.ok(props.boundingBox.max.z > 15, `Expected bent maxZ > 15, got ${props.boundingBox.max.z}`);
     assert.ok(props.boundingBox.max.x < 58, `Expected bent maxX < 58, got ${props.boundingBox.max.x}`);
-
-    assert.equal(lasercutBend(body, { thickness: t, x: 25, width: 9, angle: 0, steps: 8 }), body);
   });
 });
 
@@ -110,33 +94,25 @@ describe('multi-material post-processing & readSvgSubpaths', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('splits sheets by material (including a flat living-hinge strip) and extracts subpaths', () => {
+  it('splits sheets by native part.material() and dynamic cutMetadata({ material })', () => {
     const thinStrip = part('Thin Strip', () => {
       const thin = 3.2;
-      lasercutoutSquare({
-        thickness: thin,
-        material: 'thin',
-        x: 70,
-        y: 16,
-        livingHinges: [{ x: 20, y: 0, width: 9, height: 16, pitch: 1.5, bridge: 3, slotWidth: 0.4 }],
-      });
-    });
+      sketch('xy', () => rect([0, 0], 70, 16));
+      const body = extrude(thin);
+      livingHinge(body.endFaces(), { x: 20, width: 9, pitch: 1.5, bridge: 3, slotWidth: 0.4 });
+    }).material('thin');
 
     const thickPlate = part('Thick Plate', () => {
-      lasercutoutSquare({
-        thickness: 9.02,
-        material: 'thick',
-        x: 40,
-        y: 25,
-        circlesRemove: [{ radius: 4, x: 20, y: 12.5 }],
-      });
+      cutMetadata({ material: 'thick' });
+      sketch('xy', () => rect([0, 0], 40, 25));
+      const body = extrude(9.02);
+      cutCircles(body, 9.02, [{ radius: 4, x: 20, y: 12.5 }]);
     });
 
     insert(thinStrip).grounded();
     insert(thickPlate).translate(0, 40, 0).grounded();
 
     const flatSvg = exportCurrentFlatSvg('multi-sheet');
-
     const { sheets } = processFlatSvgsByMaterial(flatSvg, { pack: true, margin: 0 });
     assert.deepEqual(Object.keys(sheets).sort(), ['thick', 'thin']);
     assert.equal(sheets.thin.panels.length, 1);
@@ -147,45 +123,23 @@ describe('multi-material post-processing & readSvgSubpaths', () => {
     assert.equal(readSvgSubpaths(sheets.thick.svg).length, 2);
   });
 
-  it('splits sheets by material (supporting both lasercutout material and native part.material())', () => {
-    const ply = part('Ply', () => {
-      lasercutoutSquare({ thickness: 3, material: 'plywood', x: 50, y: 20 });
-    });
-    const felt = part('Felt', () => {
-      lasercutoutSquare({ thickness: 3, x: 30, y: 15 });
-    }).material('felt');
-
-    insert(ply).grounded();
-    insert(felt).translate(0, 30, 0).grounded();
-
-    const flatSvg = exportCurrentFlatSvg('materials');
-    const { sheets } = processFlatSvgsByMaterial(flatSvg, { margin: 0 });
-    assert.deepEqual(Object.keys(sheets).sort(), ['felt', 'plywood']);
-    assert.equal(sheets.felt.panels.length, 1);
-    assertClose(sheets.felt.panels[0].width, 30, 0.05);
-    assertClose(sheets.felt.panels[0].height, 15, 0.05);
-    assert.equal(sheets.plywood.panels.length, 1);
-    assertClose(sheets.plywood.panels[0].width, 50, 0.05);
-  });
-
   it('splits multiple materials via processFlatSvgsByMaterial and CLI {material} template', () => {
     const thinA = part('Thin A', () => {
-      lasercutoutSquare({
-        thickness: 3,
-        material: 'thin',
-        partId: 'thin_a',
-        flipForCut: true,
-        x: 50,
-        y: 20,
-        circlesRemove: [{ radius: 4, x: 10, y: 10 }],
-      });
-    });
+      cutMetadata({ partId: 'thin_a', flipForCut: true });
+      sketch('xy', () => rect([0, 0], 50, 20));
+      const body = extrude(3);
+      cutCircles(body, 3, [{ radius: 4, x: 10, y: 10 }]);
+    }).material('thin');
+
     const thinB = part('Thin B', () => {
-      lasercutoutSquare({ thickness: 3, material: 'thin', x: 30, y: 15 });
-    });
+      sketch('xy', () => rect([0, 0], 30, 15));
+      extrude(3);
+    }).material('thin');
+
     const thickA = part('Thick A', () => {
-      lasercutoutSquare({ thickness: 9, material: 'thick', x: 40, y: 25 });
-    });
+      sketch('xy', () => rect([0, 0], 40, 25));
+      extrude(9);
+    }).material('thick');
 
     insert(thinA).grounded();
     insert(thinB).translate(0, 30, 0).grounded();

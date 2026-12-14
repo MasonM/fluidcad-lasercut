@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { insert } from 'fluidcad/core';
-import { lasercutoutBox, lasercutoutSquare } from '../dist/index.js';
+import { extrude, sketch } from 'fluidcad/core';
+import { rect } from 'fluidcad/shapes';
+import { cutSvg } from '../dist/index.js';
 import { readSvgMetadata, writeSvgMetadata } from '../dist/svg.js';
 import { parseSvgCutoutPolygons } from '../dist/svg-cutout.js';
 import {
@@ -139,14 +140,9 @@ describe('svgCutouts FluidCAD integration', () => {
       <polygon points="10,0 20,10 10,20 0,10"/>
     </svg>`;
     // Diamond area is 0.5 * 20 * 20 = 200 mm^2; at scale=0.5 it is 50 mm^2.
-    lasercutoutSquare({
-      thickness: t,
-      x: 60,
-      y: 40,
-      svgCutouts: [
-        { svg: diamondSvg, x: 10, y: 10, scale: 0.5, rotation: 15 },
-      ],
-    });
+    sketch('xy', () => rect([0, 0], 60, 40));
+    const body = extrude(t);
+    cutSvg(body, t, { svg: diamondSvg, x: 10, y: 10, scale: 0.5, rotation: 15 });
     render();
     assertValidScene(undefined, 1);
 
@@ -162,17 +158,12 @@ describe('svgCutouts FluidCAD integration', () => {
       </svg>`,
     );
 
-    lasercutoutSquare({
-      thickness: t,
-      x: 80,
-      y: 50,
-      svgCutouts: [
-        // Shorthand path cuts [0..20, 0..10] -> area 200 mm^2
-        svgFile,
-        // Options object shifted & scaled 1.5x -> 30 x 15 = 450 mm^2
-        { file: svgFile, x: 35, y: 20, scale: 1.5 },
-      ],
-    });
+    sketch('xy', () => rect([0, 0], 80, 50));
+    let body = extrude(t);
+    // Shorthand path cuts [0..20, 0..10] -> area 200 mm^2
+    body = cutSvg(body, t, svgFile);
+    // Options object shifted & scaled 1.5x -> 30 x 15 = 450 mm^2
+    cutSvg(body, t, { file: svgFile, x: 35, y: 20, scale: 1.5 });
     render();
     assertValidScene(undefined, 1);
 
@@ -185,12 +176,9 @@ describe('svgCutouts FluidCAD integration', () => {
       <path d="M 0 0 H 20 V 20 H 0 Z M 5 5 H 15 V 15 H 5 Z"/>
     </svg>`;
 
-    lasercutoutSquare({
-      thickness: t,
-      x: 50,
-      y: 50,
-      svgCutouts: [{ svg: ringSvg, x: 15, y: 15 }],
-    });
+    sketch('xy', () => rect([0, 0], 50, 50));
+    const body = extrude(t);
+    cutSvg(body, t, { svg: ringSvg, x: 15, y: 15 });
     render();
     assertValidScene();
 
@@ -201,44 +189,5 @@ describe('svgCutouts FluidCAD integration', () => {
       0,
     );
     assertClose(totalVolume, (50 * 50 - 300) * t, 2);
-  });
-});
-
-describe('svgCutouts in lasercutoutBox', () => {
-  setupOC({ assembly: true });
-
-  let tempDir;
-  const t = 3;
-
-  before(() => {
-    tempDir = mkdtempSync(resolve(tmpdir(), 'fluidcad-lasercut-boxsvg-'));
-  });
-
-  after(() => {
-    rmSync(tempDir, { recursive: true, force: true });
-  });
-
-  it('supports svgCutouts in lasercutoutBox sideOptions', () => {
-    const svgFile = resolve(tempDir, 'star.svg');
-    writeFileSync(
-      svgFile,
-      `<svg xmlns="http://www.w3.org/2000/svg" width="16mm" height="16mm" viewBox="0 0 16 16">
-        <path d="M 8 0 L 10.5 5.5 L 16 6 L 11.8 9.8 L 13 15.5 L 8 12.5 L 3 15.5 L 4.2 9.8 L 0 6 L 5.5 5.5 Z"/>
-      </svg>`,
-    );
-
-    const box = lasercutoutBox({
-      thickness: t,
-      x: 50,
-      y: 40,
-      z: 30,
-      sides: 4,
-      sideOptions: {
-        top: { svgCutouts: [{ file: svgFile, x: 17, y: 9 }] },
-      },
-    });
-    insert(box).grounded();
-    render();
-    assertValidScene(undefined, 4);
   });
 });

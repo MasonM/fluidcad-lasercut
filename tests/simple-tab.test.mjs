@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { lasercutout, lasercutoutSquare } from '../dist/index.js';
+import { extrude, sketch } from 'fluidcad/core';
+import { rect } from 'fluidcad/shapes';
+import { addTabs, cutTabHoles, extrudePolygon } from '../dist/index.js';
 import { assertClose, assertValidScene, render, setupOC, singleSolidProps } from './setup.mjs';
 
-describe('simpleTabs', () => {
+function rectBody(x, y, t) {
+  sketch('xy', () => rect([0, 0], x, y));
+  return extrude(t);
+}
+
+describe('addTabs', () => {
   setupOC();
 
   const t = 3;
@@ -16,12 +23,8 @@ describe('simpleTabs', () => {
 
   for (const { dir, x, y, expectedBounds } of cases) {
     it(`protrudes cleanly in the '${dir}' direction as one fused solid`, () => {
-      lasercutoutSquare({
-        thickness: t,
-        x: 40,
-        y: 30,
-        simpleTabs: [{ direction: dir, x, y }],
-      });
+      const body = rectBody(40, 30, t);
+      addTabs(body, t, [{ direction: dir, x, y }]);
       render();
       assertValidScene(undefined, 1);
 
@@ -35,12 +38,8 @@ describe('simpleTabs', () => {
   }
 
   it('supports custom [width, depth, height] dimensions', () => {
-    lasercutoutSquare({
-      thickness: t,
-      x: 40,
-      y: 30,
-      simpleTabs: [{ direction: 'up', x: 20, y: 30, dimensions: [10, 5, t] }],
-    });
+    const body = rectBody(40, 30, t);
+    addTabs(body, t, [{ direction: 'up', x: 20, y: 30, dimensions: [10, 5, t] }]);
     render();
     assertValidScene(undefined, 1);
 
@@ -50,37 +49,30 @@ describe('simpleTabs', () => {
   });
 
   it('supports custom numeric angles on a diagonal polygon edge', () => {
-    // Right triangle with hypotenuse from (0, 20) to (20, 0), outward normal at +45 deg (angle = -45 deg from +Y)
-    lasercutout({
-      thickness: t,
-      points: [
+    const body = extrudePolygon(
+      [
         [0, 0],
         [20, 0],
         [0, 20],
       ],
-      simpleTabs: [{ direction: -45, x: 10, y: 10, dimensions: [4, 3, t] }],
-    });
+      t,
+    );
+    addTabs(body, t, [{ direction: -45, x: 10, y: 10, dimensions: [4, 3, t] }]);
     render();
     assertValidScene(undefined, 1);
 
-    const props = singleSolidProps();
-    // Base triangle area = 200; tab adds 4*3 = 12
-    assertClose(props.volumeMm3, (200 + 12) * t, 1);
+    assertClose(singleSolidProps().volumeMm3, (200 + 12) * t, 1);
   });
 });
 
-describe('simpleTabHoles', () => {
+describe('cutTabHoles', () => {
   setupOC();
 
   const t = 3;
 
   it('cuts an interior rectangular slot when direction is "mid"', () => {
-    lasercutoutSquare({
-      thickness: t,
-      x: 40,
-      y: 30,
-      simpleTabHoles: [{ direction: 'mid', x: 10, y: 12 }],
-    });
+    const body = rectBody(40, 30, t);
+    cutTabHoles(body, t, [{ direction: 'mid', x: 10, y: 12 }]);
     render();
     assertValidScene(undefined, 1);
 
@@ -93,19 +85,14 @@ describe('simpleTabHoles', () => {
   });
 
   it('supports rotation and custom dimensions on "mid" holes', () => {
-    lasercutoutSquare({
-      thickness: t,
-      x: 50,
-      y: 50,
-      simpleTabHoles: [
-        { direction: 'mid', x: 20, y: 20, dimensions: [10, 4, t], rotation: 45 },
-      ],
-    });
+    const body = rectBody(50, 50, t);
+    cutTabHoles(body, t, [
+      { direction: 'mid', x: 20, y: 20, dimensions: [10, 4, t], rotation: 45 },
+    ]);
     render();
     assertValidScene(undefined, 1);
 
-    const props = singleSolidProps();
-    assertClose(props.volumeMm3, (50 * 50 - 10 * 4) * t, 1);
+    assertClose(singleSolidProps().volumeMm3, (50 * 50 - 10 * 4) * t, 1);
   });
 
   const edgeHoleCases = [
@@ -117,17 +104,12 @@ describe('simpleTabHoles', () => {
 
   for (const { dir, x, y, label } of edgeHoleCases) {
     it(`cuts an edge notch for direction '${dir}' (${label})`, () => {
-      lasercutoutSquare({
-        thickness: t,
-        x: 40,
-        y: 30,
-        simpleTabHoles: [{ direction: dir, x, y, dimensions: [6, 4, t] }],
-      });
+      const body = rectBody(40, 30, t);
+      cutTabHoles(body, t, [{ direction: dir, x, y, dimensions: [6, 4, t] }]);
       render();
       assertValidScene(undefined, 1);
 
-      const props = singleSolidProps();
-      assertClose(props.volumeMm3, (40 * 30 - 6 * 4) * t, 1);
+      assertClose(singleSolidProps().volumeMm3, (40 * 30 - 6 * 4) * t, 1);
     });
   }
 });

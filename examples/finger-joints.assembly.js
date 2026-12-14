@@ -1,5 +1,7 @@
-import { insert, part } from 'fluidcad/core';
-import { lasercutoutSquare } from '../dist/index.js';
+import { extrude, fuse, insert, part, sketch } from 'fluidcad/core';
+import { face } from 'fluidcad/filters';
+import { rect } from 'fluidcad/shapes';
+import { fingerJoint } from '../dist/index.js';
 
 const thickness = 3.1;
 const x = 60;
@@ -7,29 +9,22 @@ const y = 80;
 const wallHeight = 50;
 
 export const basePanel = part('Base Panel', () => {
-  lasercutoutSquare({
-    thickness,
-    x,
-    y,
-    fingerJoints: [
-      { direction: 'up', startWithTab: true, fingers: 4 },
-      { direction: 'down', startWithTab: true, fingers: 4 },
-    ],
-  });
+  sketch('xy', () => rect([0, 0], x, y));
+  const body = extrude(thickness);
+  fuse(
+    body,
+    fingerJoint(body.sideFaces(face().facing('y')), { fingers: 4, startWithTab: true }).new(),
+    fingerJoint(body.sideFaces(face().facing('-y')), { fingers: 4, startWithTab: true }).new(),
+  );
 });
 
 export const wallPanel = part('Wall Panel', () => {
-  lasercutoutSquare({
-    thickness,
-    x,
-    y: wallHeight,
-    fingerJoints: [
-      { direction: 'down', startWithTab: true, fingers: 4 },
-    ],
-  });
+  sketch('xy', () => rect([0, 0], x, wallHeight));
+  const body = extrude(thickness);
+  fingerJoint(body.sideFaces(face().facing('-y')), { fingers: 4, startWithTab: true });
 });
 
-// Left pair: exploded to show complementary startWithTab=true / false fingers
+// Left pair: exploded to show interlocking fingers
 insert(basePanel).name('Base (Exploded)').grounded();
 insert(wallPanel).rotate('x', 90).translate(0, y + thickness + 14, thickness + 10).name('Wall (Exploded)').grounded();
 

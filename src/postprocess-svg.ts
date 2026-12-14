@@ -9,7 +9,7 @@ import {
   roundOffset,
   type NestItemInput,
 } from './pack.js';
-import { FLIP_FOR_CUT_PROPERTY, MATERIAL_PROPERTY, PART_ID_PROPERTY } from './panel.js';
+import { FLIP_FOR_CUT_PROPERTY, MATERIAL_PROPERTY, PART_ID_PROPERTY } from './helpers.js';
 import {
   composeSheetSvg,
   parseFluidCadSvg,

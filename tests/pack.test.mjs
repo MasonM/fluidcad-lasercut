@@ -4,11 +4,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { insert, part } from 'fluidcad/core';
+import { extrude, insert, part, sketch } from 'fluidcad/core';
+import { rect } from 'fluidcad/shapes';
 import {
-  lasercutout,
-  lasercutoutBox,
-  lasercutoutSquare,
+  cutCircles,
+  cutMetadata,
+  extrudePolygon,
   OFFSET_METADATA_ID,
   processFlatSvg,
   readPanelOffsets,
@@ -203,38 +204,38 @@ describe('packing, partId & flipForCut integration', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('packs a stand assembly into significantly less sheet area than stacked layout and works via CLI -p', () => {
+  it('packs a multi-panel assembly into significantly less sheet area than stacked layout and works via CLI -p', () => {
     const support = part('Support Panel', () => {
-      lasercutoutSquare({
-        thickness: 3.1,
-        x: 100,
-        y: 75,
-        circlesRemove: [{ radius: 8, x: 50, y: 20 }],
-      });
+      sketch('xy', () => rect([0, 0], 100, 75));
+      const body = extrude(3.1);
+      cutCircles(body, 3.1, [{ radius: 8, x: 50, y: 20 }]);
     });
     const strut = part('Strut Panel', () => {
-      lasercutoutSquare({ thickness: 3.1, x: 100, y: 180 });
+      sketch('xy', () => rect([0, 0], 100, 180));
+      extrude(3.1);
     });
-    const box = lasercutoutBox({
-      name: 'Top Box',
-      thickness: 3.1,
-      x: 100,
-      y: 200,
-      z: 50,
-      sides: 6,
-      sideOptions: { top: { circlesRemove: [{ radius: 25, x: 50, y: 100 }] } },
+    const side = part('Side Panel', () => {
+      sketch('xy', () => rect([0, 0], 50, 200));
+      extrude(3.1);
+    });
+    const lid = part('Lid Panel', () => {
+      sketch('xy', () => rect([0, 0], 100, 200));
+      const body = extrude(3.1);
+      cutCircles(body, 3.1, [{ radius: 25, x: 50, y: 100 }]);
     });
 
     insert(support).rotate('x', 90).name('Support Left').grounded();
     insert(support).rotate('x', 90).translate(0, 190, 0).name('Support Right').grounded();
     insert(strut).translate(0, 10, 35).name('Strut Panel').grounded();
-    insert(box).translate(0, 0, 75).grounded();
+    insert(side).translate(0, 0, 75).name('Side Left').grounded();
+    insert(side).translate(100, 0, 75).name('Side Right').grounded();
+    insert(lid).translate(0, 0, 125).name('Lid').grounded();
 
     const flatSvg = exportCurrentFlatSvg('stand');
     const stacked = processFlatSvg(flatSvg, { spacing: 2, margin: 0 });
     const packed = processFlatSvg(flatSvg, { pack: true, spacing: 2, margin: 0 });
 
-    assert.equal(packed.panels.length, 9);
+    assert.equal(packed.panels.length, 6);
     const stackedBox = parseSvgViewBox(stacked.svg);
     const packedBox = parseSvgViewBox(packed.svg);
     const stackedArea = stackedBox.width * stackedBox.height;
@@ -265,11 +266,8 @@ describe('packing, partId & flipForCut integration', () => {
 
   it('interlocks concave L-shaped panels into much less area than bounding-box stacking', () => {
     const bracket = part('L Bracket', () => {
-      lasercutout({
-        thickness: 3,
-        points: [[0, 0], [60, 0], [60, 20], [20, 20], [20, 60], [0, 60]],
-        circlesRemove: [{ radius: 3, x: 10, y: 10 }],
-      });
+      const body = extrudePolygon([[0, 0], [60, 0], [60, 20], [20, 20], [20, 60], [0, 60]], 3);
+      cutCircles(body, 3, [{ radius: 3, x: 10, y: 10 }]);
     });
 
     insert(bracket).grounded();
@@ -290,27 +288,21 @@ describe('packing, partId & flipForCut integration', () => {
 
   it('records exact lasercut-panel-offsets for named panels (both normal and flipForCut)', () => {
     const frontPanel = part('Front Panel', () => {
-      lasercutout({
-        thickness: 3,
-        points: [[0, 0], [60, 0], [60, 20], [20, 20], [20, 50], [0, 50]],
-        circlesRemove: [{ radius: 3, x: 10, y: 12 }],
-        partId: 'front_plate',
-      });
+      cutMetadata({ partId: 'front_plate' });
+      const body = extrudePolygon([[0, 0], [60, 0], [60, 20], [20, 20], [20, 50], [0, 50]], 3);
+      cutCircles(body, 3, [{ radius: 3, x: 10, y: 12 }]);
     });
 
     const backPanel = part('Back Panel', () => {
-      lasercutoutSquare({
-        thickness: 3,
-        x: 50,
-        y: 30,
-        circlesRemove: [{ radius: 4, x: 12, y: 8 }],
-        partId: 'back_plate',
-        flipForCut: true,
-      });
+      cutMetadata({ partId: 'back_plate', flipForCut: true });
+      sketch('xy', () => rect([0, 0], 50, 30));
+      const body = extrude(3);
+      cutCircles(body, 3, [{ radius: 4, x: 12, y: 8 }]);
     });
 
     const spacer = part('Spacer', () => {
-      lasercutoutSquare({ thickness: 3, x: 20, y: 20 });
+      sketch('xy', () => rect([0, 0], 20, 20));
+      extrude(3);
     });
 
     insert(frontPanel).grounded();
@@ -358,33 +350,11 @@ describe('packing, partId & flipForCut integration', () => {
     assertClose(backHole.cx - backMeta.x, 38, 1e-3);
   });
 
-  it('supports partId and flipForCut in lasercutoutBox sideOptions', () => {
-    const box = lasercutoutBox({
-      thickness: 3,
-      x: 40,
-      y: 30,
-      z: 20,
-      sides: 4,
-      sideOptions: {
-        top: { partId: 'box_lid', flipForCut: true },
-      },
-    });
-    insert(box).grounded();
-
-    const flatSvg = exportCurrentFlatSvg('named-box');
-    const res = processFlatSvg(flatSvg, { pack: true });
-
-    assert.equal(res.panels.length, 4);
-    const lid = res.panels.find((p) => p.partId === 'box_lid');
-    assert.ok(lid);
-    assert.equal(lid.rotation, undefined);
-    assert.equal(lid.flipped, true);
-    assert.ok(readPanelOffsets(res.svg).box_lid);
-  });
-
   it('throws when duplicate partId values appear across instances', () => {
     const panel = part('Dup Panel', () => {
-      lasercutoutSquare({ thickness: 3, x: 30, y: 20, partId: 'same_id' });
+      cutMetadata({ partId: 'same_id' });
+      sketch('xy', () => rect([0, 0], 30, 20));
+      extrude(3);
     });
 
     insert(panel).grounded();
@@ -400,14 +370,10 @@ describe('flipForCut in non-packed mode (single-part .part.js)', () => {
 
   it('honors flipForCut and emits exact offsets from a single-part SVG', () => {
     part('Flipped Plate', () => {
-      lasercutoutSquare({
-        thickness: 3,
-        x: 50,
-        y: 25,
-        circlesRemove: [{ radius: 3, x: 10, y: 5 }],
-        partId: 'solo_flipped',
-        flipForCut: true,
-      });
+      cutMetadata({ partId: 'solo_flipped', flipForCut: true });
+      sketch('xy', () => rect([0, 0], 50, 25));
+      const body = extrude(3);
+      cutCircles(body, 3, [{ radius: 3, x: 10, y: 5 }]);
     });
 
     const flatSvg = exportCurrentFlatSvg('flipped-single');

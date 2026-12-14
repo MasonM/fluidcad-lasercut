@@ -12,10 +12,12 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./features/*": "./features/*"
   },
   "files": [
     "dist",
+    "features",
     "README.md",
     "LICENSE"
   ],

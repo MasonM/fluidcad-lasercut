@@ -560,11 +560,11 @@ try {
     elevationDeg: 28,
   });
 
-  await renderAssemblyPng(server, 'boxes.assembly.js', 'boxes.png', {
-    width: 920,
-    height: 420,
-    azimuthDeg: -32,
-    elevationDeg: 26,
+  await renderAssemblyPng(server, 'living-hinge.assembly.js', 'living-hinge.png', {
+    width: 860,
+    height: 440,
+    azimuthDeg: -34,
+    elevationDeg: 28,
   });
 
   await renderAssemblyPng(server, 'features.assembly.js', 'features.png', {
@@ -579,13 +579,6 @@ try {
     height: 440,
     azimuthDeg: -26,
     elevationDeg: 40,
-  });
-
-  await renderAssemblyPng(server, 'box-features.assembly.js', 'box-features.png', {
-    width: 800,
-    height: 500,
-    azimuthDeg: -38,
-    elevationDeg: 30,
   });
 
   await renderAssemblyPng(server, 'stand.assembly.js', 'stand-3d.png', {

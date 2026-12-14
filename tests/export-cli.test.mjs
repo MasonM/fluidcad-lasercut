@@ -4,11 +4,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { insert, part } from 'fluidcad/core';
+import { extrude, insert, part, sketch } from 'fluidcad/core';
+import { rect } from 'fluidcad/shapes';
 import { parseCliArgs, parseLength, svgBaseName } from '../dist/cli.js';
 import {
-  lasercutoutBox,
-  lasercutoutSquare,
+  cutCircles,
+  cutMetadata,
   processFlatSvg,
   readPanelOffsets,
 } from '../dist/index.js';
@@ -125,32 +126,26 @@ describe('processFlatSvg & CLI integration (assembly)', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('post-processes a FluidCAD flat assembly SVG (panels + 6-sided box) with configurable spacing and styling', () => {
+  it('post-processes a FluidCAD flat assembly SVG with configurable spacing and styling', () => {
     const support = part('Support Panel', () => {
-      lasercutoutSquare({
-        thickness: 3.1,
-        x: 100,
-        y: 75,
-        circlesRemove: [{ radius: 8, x: 50, y: 20 }],
-      });
+      sketch('xy', () => rect([0, 0], 100, 75));
+      const body = extrude(3.1);
+      cutCircles(body, 3.1, [{ radius: 8, x: 50, y: 20 }]);
     });
     const strut = part('Strut Panel', () => {
-      lasercutoutSquare({ thickness: 3.1, x: 100, y: 180 });
+      sketch('xy', () => rect([0, 0], 100, 180));
+      extrude(3.1);
     });
-    const box = lasercutoutBox({
-      name: 'Top Box',
-      thickness: 3.1,
-      x: 100,
-      y: 200,
-      z: 50,
-      sides: 6,
-      sideOptions: { top: { circlesRemove: [{ radius: 25, x: 50, y: 100 }] } },
+    const lid = part('Lid Panel', () => {
+      sketch('xy', () => rect([0, 0], 100, 200));
+      const body = extrude(3.1);
+      cutCircles(body, 3.1, [{ radius: 25, x: 50, y: 100 }]);
     });
 
     insert(support).rotate('x', 90).name('Support Left').grounded();
     insert(support).rotate('x', 90).translate(0, 190, 0).name('Support Right').grounded();
     insert(strut).translate(0, 10, 35).name('Strut Panel').grounded();
-    insert(box).translate(0, 0, 75).grounded();
+    insert(lid).translate(0, 0, 75).name('Lid Panel').grounded();
 
     const flatSvg = exportCurrentFlatSvg('stand');
     const result = processFlatSvg(flatSvg, {
@@ -159,8 +154,7 @@ describe('processFlatSvg & CLI integration (assembly)', () => {
       margin: 3,
     });
 
-    // 3 standalone panels + 6 box sides = 9 panels
-    assert.equal(result.panels.length, 9);
+    assert.equal(result.panels.length, 4);
     assert.ok(result.svg.includes('<svg '));
     assert.ok(result.svg.includes('<circle '));
     assert.ok(result.svg.includes('stroke-width="0.2"'));
@@ -202,7 +196,8 @@ describe('processFlatSvg & CLI integration (assembly)', () => {
 
   it('rejects negative spacing and empty SVGs', () => {
     const plate = part('Plate', () => {
-      lasercutoutSquare({ thickness: 3, x: 40, y: 25 });
+      sketch('xy', () => rect([0, 0], 40, 25));
+      extrude(3);
     });
     insert(plate).grounded();
     const flatSvg = exportCurrentFlatSvg('plate');
@@ -220,14 +215,10 @@ describe('processFlatSvg (single-part .part.js scene)', () => {
 
   it('preserves exact panel bounds, circles, and partId/flipForCut from a part() scene SVG', () => {
     part('Plate', () => {
-      lasercutoutSquare({
-        thickness: 3,
-        x: 40,
-        y: 25,
-        circlesRemove: [{ radius: 4, x: 20, y: 12.5 }],
-        partId: 'single_plate',
-        flipForCut: true,
-      });
+      cutMetadata({ partId: 'single_plate', flipForCut: true });
+      sketch('xy', () => rect([0, 0], 40, 25));
+      const body = extrude(3);
+      cutCircles(body, 3, [{ radius: 4, x: 20, y: 12.5 }]);
     });
 
     const flatSvg = exportCurrentFlatSvg('plate');

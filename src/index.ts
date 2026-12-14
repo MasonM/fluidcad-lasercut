@@ -1,6 +1,21 @@
-export { lasercutout, lasercutoutSquare, MATERIAL_PROPERTY } from './panel.js';
-export { lasercutBend } from './bend.js';
-export { lasercutoutBox } from './box.js';
+export { fingerJoint } from '../features/finger-joint.feature.js';
+export { livingHinge } from '../features/living-hinge.feature.js';
+export { bendSheet } from '../features/bend-sheet.feature.js';
+export type { FingerJointFeatureOptions } from '../features/finger-joint.feature.js';
+export type { LivingHingeFeatureOptions } from '../features/living-hinge.feature.js';
+export type { BendSheetFeatureOptions } from '../features/bend-sheet.feature.js';
+
+export { extrudePolygon } from './geometry.js';
+export {
+  addRects,
+  addTabs,
+  cutCircles,
+  cutMetadata,
+  cutRects,
+  cutSvg,
+  cutTabHoles,
+  MATERIAL_PROPERTY,
+} from './helpers.js';
 export { processFlatSvg, processFlatSvgsByMaterial } from './postprocess-svg.js';
 export { FLUIDCAD_METADATA_ID, parseFluidCadSvg } from './svg-compose.js';
 export { readSvgSubpaths } from './svg.js';
@@ -18,19 +33,10 @@ export type {
 } from './svg-compose.js';
 export type {
   Bounds2D,
-  BoxSideCount,
-  BoxSideFeatures,
-  BoxSideName,
   CircleFeature,
+  CutMetadataOptions,
   Cutout,
   Direction,
-  FingerJoint,
-  LasercutBendOptions,
-  LasercutoutBoxOptions,
-  LasercutoutFeatures,
-  LasercutoutOptions,
-  LasercutoutSquareOptions,
-  LivingHinge,
   PanelPlacement,
   Point2D,
   ProcessFlatSvgOptions,
@@ -39,7 +45,6 @@ export type {
   ProcessFlatSvgsByMaterialResult,
   SimpleTab,
   SimpleTabHole,
-  Slit,
   SvgCutout,
   SvgCutoutOptions,
   TabHoleDirection,
