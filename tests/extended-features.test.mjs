@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { extrude, insert, part, select, sketch } from 'fluidcad/core';
+import { extrude, insert, line, part, select, sketch } from 'fluidcad/core';
 import { face } from 'fluidcad/filters';
 import { rect } from 'fluidcad/shapes';
+import { bend, rebend, sheetMetal, tab, unbend } from 'fluidcad/sheet-metal';
 import {
-  bendSheet,
+  addTabs,
   cutCircles,
   cutMetadata,
+  extrudePolygon,
   livingHinge,
-  processFlatSvgsByMaterial,
+  processFlatManifestByMaterial,
   readPanelOffsets,
   readSvgSubpaths,
 } from '../dist/index.js';
@@ -20,18 +22,19 @@ import {
   assertClose,
   assertValidScene,
   currentScene,
-  exportCurrentFlatSvg,
+  exportCurrentFlatManifest,
   render,
   setupOC,
   singleSolidProps,
+  writeFlatManifestToDir,
 } from './setup.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
-describe('livingHinge & bendSheet custom features (OCCT)', () => {
+describe('livingHinge & sheet-metal integration (OCCT)', () => {
   setupOC();
 
-  it('cuts alternating livingHinge slots and validates parameters', () => {
+  it('cuts alternating livingHinge slots on a plain slab', () => {
     const t = 3;
     sketch('xy', () => rect([0, 0], 60, 20));
     const body = extrude(t);
@@ -56,28 +59,55 @@ describe('livingHinge & bendSheet custom features (OCCT)', () => {
     });
     const scene = currentScene();
     scene.materializeLeftoverDefinitions?.();
-    // Run render directly without asserting 0 errors so we can inspect the feature row error.
     assert.ok(bad);
   });
 
-  it('bends a living-hinge sheet around local Y as a single modifier feature', () => {
-    const t = 3;
-    sketch('xy', () => rect([0, 0], 60, 20));
-    const body = extrude(t);
-    const hinged = livingHinge(select(face().planar().facing('z')), {
-      x: 25,
-      width: 9,
-      pitch: 1.5,
-      bridge: 4,
-      slotWidth: 0.4,
+  it('works with native sheet-metal bend/unbend/rebend + addTabs and unfolds automatically via --flat', () => {
+    const t = 3.1;
+    const width = 22;
+    const angle = 90;
+    const insideRadius = width / ((angle * Math.PI) / 180) - 0.5 * t;
+
+    part('Bent Living Hinge Strip', () => {
+      sheetMetal(t).radius(insideRadius).kFactor(0.5);
+      let body = extrudePolygon([
+        [0, 0],
+        [86, 0],
+        [86, 36],
+        [0, 36],
+      ]);
+      body = addTabs(body, t, [
+        { direction: 'up', x: 15, y: 36 },
+        { direction: 'down', x: 71, y: 0 },
+      ]);
+      const marks = sketch(select(face().planar().facing('z')), () => {
+        const fold = line([32 + width / 2, 0], [32 + width / 2, 36]);
+        return { fold };
+      });
+      const fold = bend(marks.geometries.fold).angle(angle);
+      const flat = unbend(fold);
+      livingHinge(select(face().planar().facing('z')), {
+        x: 32,
+        width,
+        pitch: 2,
+        bridge: 4.5,
+        slotWidth: 0.5,
+      });
+      rebend(flat);
     });
-    bendSheet(hinged, { x: 25, width: 9, angle: -45, steps: 8 });
-    render();
+
+    // Unfolds natively as sheet metal (slabs: false)!
+    const exported = exportCurrentFlatManifest('bent-hinge', { slabs: false });
     assertValidScene(undefined, 1);
 
     const props = singleSolidProps();
-    assert.ok(props.boundingBox.max.z > 15, `Expected bent maxZ > 15, got ${props.boundingBox.max.z}`);
-    assert.ok(props.boundingBox.max.x < 58, `Expected bent maxX < 58, got ${props.boundingBox.max.x}`);
+    assert.ok(props.boundingBox.max.z > 20, `Expected bent maxZ > 20, got ${props.boundingBox.max.z}`);
+    assert.equal(exported.manifest.parts.length, 1);
+    const dims = [exported.manifest.parts[0].size.width, exported.manifest.parts[0].size.height].sort(
+      (a, b) => a - b,
+    );
+    assertClose(dims[0], 36 + 2 * t, 0.1);
+    assertClose(dims[1], 86, 0.1);
   });
 });
 
@@ -112,8 +142,11 @@ describe('multi-material post-processing & readSvgSubpaths', () => {
     insert(thinStrip).grounded();
     insert(thickPlate).translate(0, 40, 0).grounded();
 
-    const flatSvg = exportCurrentFlatSvg('multi-sheet');
-    const { sheets } = processFlatSvgsByMaterial(flatSvg, { pack: true, margin: 0 });
+    const exported = exportCurrentFlatManifest('multi-sheet');
+    const { sheets } = processFlatManifestByMaterial(exported.manifest, exported.partSvgs, {
+      pack: true,
+      margin: 0,
+    });
     assert.deepEqual(Object.keys(sheets).sort(), ['thick', 'thin']);
     assert.equal(sheets.thin.panels.length, 1);
     assertClose(Math.max(sheets.thin.panels[0].width, sheets.thin.panels[0].height), 70, 0.05);
@@ -123,7 +156,7 @@ describe('multi-material post-processing & readSvgSubpaths', () => {
     assert.equal(readSvgSubpaths(sheets.thick.svg).length, 2);
   });
 
-  it('splits multiple materials via processFlatSvgsByMaterial and CLI {material} template', () => {
+  it('splits multiple materials via processFlatManifestByMaterial and CLI {material} template', () => {
     const thinA = part('Thin A', () => {
       cutMetadata({ partId: 'thin_a', flipForCut: true });
       sketch('xy', () => rect([0, 0], 50, 20));
@@ -145,20 +178,22 @@ describe('multi-material post-processing & readSvgSubpaths', () => {
     insert(thinB).translate(0, 30, 0).grounded();
     insert(thickA).translate(60, 0, 0).grounded();
 
-    const flatSvg = exportCurrentFlatSvg('split-materials');
-    const multi = processFlatSvgsByMaterial(flatSvg, { pack: true, margin: 0 });
+    const exported = exportCurrentFlatManifest('split-materials');
+    const multi = processFlatManifestByMaterial(exported.manifest, exported.partSvgs, {
+      pack: true,
+      margin: 0,
+    });
     assert.deepEqual(Object.keys(multi.sheets).sort(), ['thick', 'thin']);
     assert.equal(multi.sheets.thin.panels.length, 2);
     assert.equal(multi.sheets.thick.panels.length, 1);
     assert.ok(readPanelOffsets(multi.sheets.thin.svg)?.thin_a);
     assert.equal(readSvgSubpaths(multi.sheets.thin.svg).length, 3);
 
-    const flatPath = resolve(tempDir, 'split-flat.svg');
+    const manifestPath = writeFlatManifestToDir(tempDir, 'split', exported);
     const outTemplate = resolve(tempDir, 'cli_{material}.svg');
-    writeFileSync(flatPath, flatSvg, 'utf8');
     execFileSync(
       process.execPath,
-      [resolve(ROOT, 'dist', 'cli.js'), flatPath, '--pack', '-o', outTemplate],
+      [resolve(ROOT, 'dist', 'cli.js'), manifestPath, '--pack', '-o', outTemplate],
       { encoding: 'utf8' },
     );
     assert.ok(existsSync(resolve(tempDir, 'cli_thin.svg')));

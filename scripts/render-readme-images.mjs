@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { FluidCadServer, LocalSceneHost } from 'fluidcad/server/api';
-import { processFlatSvg } from '../dist/index.js';
+import { processFlatManifest } from '../dist/index.js';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const EXAMPLES_DIR = resolve(ROOT, 'examples');
@@ -515,14 +515,28 @@ function addCardBackgroundToSvg(svg, maxDisplayWidthPx = 760) {
 async function renderFlatSvgPreview(server, entryFile, outName, { pack = false, spacing = 3, strokeWidth = 0.6, margin = 6, maxWidth = 760 } = {}) {
   const absEntry = resolve(EXAMPLES_DIR, entryFile);
   await server.processFile(absEntry, true);
-  const outcome = server.exportAssembly({ format: 'svg', plane: 'top', flat: true });
-  if (!outcome || !outcome.ok) {
-    throw new Error(`Flat SVG export failed for ${entryFile}: ${outcome?.reason ?? 'no active scene'}`);
+  const manifestOut = server.runOutput('flat-manifest', {
+    format: 'json',
+    args: { slabs: true },
+    options: { files: 'svg' },
+  });
+  if (!manifestOut || !manifestOut.ok) {
+    throw new Error(`Flat manifest export failed for ${entryFile}: ${manifestOut?.error ?? 'no active scene'}`);
   }
-  const rawSvg = typeof outcome.data === 'string'
-    ? outcome.data
-    : Buffer.from(outcome.data).toString('utf8');
-  const result = processFlatSvg(rawSvg, { pack, spacing, strokeWidth, margin });
+  const manifest = JSON.parse(String(manifestOut.files[0].data));
+  const partSvgs = {};
+  for (const part of manifest.parts) {
+    const svgOut = server.runOutput('flat-pattern', {
+      format: 'svg',
+      args: { part: part.part, slabs: true },
+      options: { bendLines: false },
+    });
+    if (!svgOut || !svgOut.ok) {
+      throw new Error(`Flat SVG export failed for ${entryFile} (${part.part}): ${svgOut?.error ?? 'unknown error'}`);
+    }
+    partSvgs[part.file] = String(svgOut.files[0].data);
+  }
+  const result = processFlatManifest(manifest, partSvgs, { pack, spacing, strokeWidth, margin });
   const styled = addCardBackgroundToSvg(result.svg, maxWidth);
   const outPath = resolve(OUT_DIR, outName);
   writeFileSync(outPath, styled, 'utf8');

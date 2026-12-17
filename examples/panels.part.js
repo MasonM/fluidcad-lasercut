@@ -2,7 +2,6 @@ import { extrude, fuse, part, sketch } from 'fluidcad/core';
 import { face } from 'fluidcad/filters';
 import { rect } from 'fluidcad/shapes';
 import {
-  addRects,
   addTabs,
   cutCircles,
   cutRects,
@@ -35,12 +34,13 @@ function fingeredRect(w, h, fingers, edges) {
 
 /** Fill the four thickness × thickness corner cubes so all 8 box corners close flush. */
 function addBoxCorners(body, w, h) {
-  return addRects(body, thickness, [
-    { x: -thickness, y: -thickness, width: thickness, height: thickness },
-    { x: w, y: -thickness, width: thickness, height: thickness },
-    { x: -thickness, y: h, width: thickness, height: thickness },
-    { x: w, y: h, width: thickness, height: thickness },
-  ]);
+  sketch('xy', () => {
+    rect([-thickness, -thickness], thickness, thickness);
+    rect([w, -thickness], thickness, thickness);
+    rect([-thickness, h], thickness, thickness);
+    rect([w, h], thickness, thickness);
+  });
+  return extrude(thickness).scope(body);
 }
 
 export const supportPanel = part('Support Panel', () => {

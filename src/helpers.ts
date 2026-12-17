@@ -3,10 +3,12 @@ import { getSceneManager } from 'fluidcad';
 import { fuse, property } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
 import {
+  addSheetMetalTabBatches,
   circleShape,
   cutSubtractiveBatches,
   directionToAngle,
   extrudeAdditiveBatches,
+  hasSheetMetalRules,
   orientedRectShape,
   type SketchShape2D,
 } from './geometry.js';
@@ -95,17 +97,6 @@ export function cutMetadata(options: CutMetadataOptions): void {
   }
 }
 
-/** Fuse one or more 2D oriented rectangles onto `target` in minimal disjoint batches. */
-export function addRects(
-  target: ISceneObject,
-  thickness: number,
-  rects: readonly Cutout[],
-): ISceneObject {
-  if (rects.length === 0) return target;
-  const shapes = rects.map((r) => rectToShape(r, thickness));
-  return fuse(target, ...extrudeAdditiveBatches(shapes));
-}
-
 /** Cut one or more 2D oriented rectangles through `target` in minimal disjoint batches. */
 export function cutRects(
   target: ISceneObject,
@@ -131,7 +122,11 @@ export function cutCircles(
   return cutSubtractiveBatches(target, shapes);
 }
 
-/** Fuse one or more simple edge tabs onto `target` in minimal disjoint batches. */
+/**
+ * Add one or more simple edge tabs onto `target` in minimal disjoint batches.
+ * Uses sheet-metal `tab()` automatically when `sheetMetal()` rules are active in the part,
+ * otherwise extrudes and fuses onto `target`.
+ */
 export function addTabs(
   target: ISceneObject,
   thickness: number,
@@ -139,6 +134,9 @@ export function addTabs(
 ): ISceneObject {
   if (tabs.length === 0) return target;
   const shapes = tabs.map((t) => tabToShape(t, thickness));
+  if (hasSheetMetalRules()) {
+    return addSheetMetalTabBatches(target, shapes);
+  }
   return fuse(target, ...extrudeAdditiveBatches(shapes));
 }
 
@@ -155,7 +153,7 @@ export function cutTabHoles(
 
 /**
  * Cut an SVG file or inline SVG cleanly through `target`, preserving nested islands.
- * Relative paths resolve against the calling part file's directory, workspace root, then cwd.
+ * Relative paths resolve against the calling part file's directory, project root, then cwd.
  */
 export function cutSvg(
   target: ISceneObject,

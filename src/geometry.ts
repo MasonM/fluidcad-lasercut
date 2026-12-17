@@ -1,6 +1,9 @@
-import { circle, extrude, line, sketch } from 'fluidcad/core';
+import { getSceneManager } from 'fluidcad';
+import { circle, extrude, line, select, sketch } from 'fluidcad/core';
 import type { ISceneObject } from 'fluidcad/core';
+import { face } from 'fluidcad/filters';
 import { rect } from 'fluidcad/shapes';
+import { tab } from 'fluidcad/sheet-metal';
 import type { Bounds2D, Direction, Point2D } from './types.js';
 
 const DIRECTION_ANGLES: Record<Direction, number> = {
@@ -15,6 +18,17 @@ export function directionToAngle(direction: Direction | number): number {
     return direction;
   }
   return DIRECTION_ANGLES[direction];
+}
+
+/** Return true when the active part has declared FluidCAD `sheetMetal()` rules. */
+export function hasSheetMetalRules(): boolean {
+  const scene = getSceneManager()?.currentScene;
+  if (!scene) {
+    return false;
+  }
+  return scene
+    .getPartScopedSceneObjects()
+    .some((obj) => obj.getType() === 'sheet-metal-rules');
 }
 
 export function boundsOfPoints(points: readonly Point2D[]): Bounds2D {
@@ -75,9 +89,14 @@ export function transformPoint2D(
   ];
 }
 
+/**
+ * Create a flat panel from a 2D polygon outline in the XY plane.
+ * Uses sheet-metal `tab()` automatically when `sheetMetal()` rules are active in the part,
+ * otherwise extrudes by `thickness`.
+ */
 export function extrudePolygon(
   points: readonly Point2D[],
-  thickness: number,
+  thickness?: number,
 ): ISceneObject {
   const verts = cleanPolygonPoints(points);
   const s = sketch('xy', () => {
@@ -87,6 +106,12 @@ export function extrudePolygon(
       line([a[0], a[1]], [b[0], b[1]]);
     }
   });
+  if (hasSheetMetalRules()) {
+    return tab(s);
+  }
+  if (thickness === undefined || !(thickness > 0)) {
+    throw new Error(`Thickness must be positive, got ${thickness}.`);
+  }
   return extrude(thickness, s).new();
 }
 
@@ -284,6 +309,27 @@ export function extrudeAdditiveBatches(shapes: readonly SketchShape2D[]): IScene
     });
     return extrude(batch[0].extrudeHeight, s).new();
   });
+}
+
+/**
+ * Add 2D ear shapes to an existing XY sheet-metal wall in minimal disjoint batches via `tab()`,
+ * keeping the body a valid unfoldable sheet-metal part.
+ */
+export function addSheetMetalTabBatches(
+  target: ISceneObject,
+  shapes: readonly SketchShape2D[],
+): ISceneObject {
+  let body = target;
+  for (const batch of packDisjointBatches(shapes)) {
+    const wallFace = select(face().planar().facing('z').first());
+    const s = sketch(wallFace, () => {
+      for (const shape of batch) {
+        drawSketchShape2D(shape);
+      }
+    });
+    body = tab(s);
+  }
+  return body;
 }
 
 /** Cut subtractive 2D shapes through `target` in minimal disjoint batches (one boolean cut per batch). */

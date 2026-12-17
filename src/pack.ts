@@ -227,13 +227,13 @@ function transformRing(
 }
 
 /**
- * Extract the largest closed exterior polygon from an SVG element (such as a
- * per-instance `<g data-instance-id="...">`) in part-local model XY coordinates,
+ * Extract the largest closed exterior polygon from one or more SVG elements (such as
+ * FluidCAD's `#OUTER` / `#visible` layer `<g>`) in part-local model XY coordinates,
  * given the part's local origin `(0, 0)` in SVG page coordinates (`x_local = sx - ox`,
  * `y_local = oy - sy`).
  */
 export function extractExteriorPolygonFromElement(
-  scope: SvgElement,
+  scope: SvgElement | readonly SvgElement[],
   root: Svg,
   origin: { x: number; y: number },
   fallbackBounds: Bounds2D,
@@ -244,7 +244,8 @@ export function extractExteriorPolygonFromElement(
     fallbackBounds.maxX,
     fallbackBounds.maxY,
   );
-  const svgRings = extractSvgContours(scope, root);
+  const scopes = Array.isArray(scope) ? scope : [scope];
+  const svgRings = scopes.flatMap((el) => extractSvgContours(el, root));
 
   let best: PackerPoint2D[] | null = null;
   let bestArea = 0;

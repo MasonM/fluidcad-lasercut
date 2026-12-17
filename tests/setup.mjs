@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, before, beforeEach } from 'node:test';
 import { createParamRegistry, init } from 'fluidcad';
 
@@ -116,30 +118,51 @@ export function assertClose(actual, expected, tol = 0.05, label = '') {
 }
 
 /**
- * Export the current FluidCAD assembly or part scene as a flat top-view SVG
- * carrying `<metadata id="fluidcad-export-metadata">` (the exact input format
- * emitted by `fluidcad export svg --plane top --flat`).
+ * Export the current FluidCAD assembly or part scene using FluidCAD v0.2.0's native
+ * `flat-manifest` and `flat-pattern` outputs (the exact outputs produced by
+ * `fluidcad export svg --flat [--slabs] --manifest`).
  */
-export function exportCurrentFlatSvg(name = 'test') {
+export function exportCurrentFlatManifest(
+  baseName = 'test',
+  { slabs = true, bendLines = false } = {},
+) {
   const scene = render();
-  const assemblyOutcome = engine.exportAssembly(scene, {
-    name,
-    format: 'svg',
-    plane: 'top',
-    flat: true,
+  const manifestOut = engine.runOutput(scene, 'flat-manifest', {
+    format: 'json',
+    baseName,
+    args: slabs ? { slabs: true } : {},
+    options: { files: 'svg' },
   });
-  if (assemblyOutcome.ok) {
-    return typeof assemblyOutcome.data === 'string'
-      ? assemblyOutcome.data
-      : Buffer.from(assemblyOutcome.data).toString('utf8');
+  assert.equal(
+    manifestOut.ok,
+    true,
+    `flat-manifest failed: ${manifestOut.ok ? '' : manifestOut.error}`,
+  );
+  const manifest = JSON.parse(String(manifestOut.files[0].data));
+  const partSvgs = {};
+  for (const part of manifest.parts) {
+    const svgOut = engine.runOutput(scene, 'flat-pattern', {
+      format: 'svg',
+      baseName,
+      args: { part: part.part, ...(slabs ? { slabs: true } : {}) },
+      options: { bendLines },
+    });
+    assert.equal(
+      svgOut.ok,
+      true,
+      `flat-pattern failed for "${part.part}": ${svgOut.ok ? '' : svgOut.error}`,
+    );
+    partSvgs[part.file] = String(svgOut.files[0].data);
   }
-  const shapeIds = renderedSolidIds(scene);
-  assert.ok(shapeIds.length > 0, `Expected rendered solids to export (assembly refusal: ${assemblyOutcome.reason})`);
-  const shapesOutcome = engine.exportShapes(scene, shapeIds, {
-    format: 'svg',
-    plane: 'top',
-  });
-  return typeof shapesOutcome.data === 'string'
-    ? shapesOutcome.data
-    : Buffer.from(shapesOutcome.data).toString('utf8');
+  return { manifest, partSvgs };
+}
+
+/** Write a `{ manifest, partSvgs }` bundle into `dir` and return the manifest JSON path. */
+export function writeFlatManifestToDir(dir, baseName, { manifest, partSvgs }) {
+  for (const [file, svg] of Object.entries(partSvgs)) {
+    writeFileSync(resolve(dir, file), svg, 'utf8');
+  }
+  const manifestPath = resolve(dir, `${baseName}-flat-manifest.json`);
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+  return manifestPath;
 }

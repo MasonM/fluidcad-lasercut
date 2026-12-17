@@ -19,10 +19,25 @@ function facePoints(face) {
   return pts;
 }
 
-function sheetFrameForFace(face, ctx) {
-  const plane = face.getPlane();
-  const n = plane.normal.normalize();
-  const points = facePoints(face);
+function sheetFrameForFaces(faces, ctx) {
+  const firstPlane = faces[0].getPlane();
+  const n = firstPlane.normal.normalize();
+  const firstDist =
+    firstPlane.origin.x * n.x + firstPlane.origin.y * n.y + firstPlane.origin.z * n.z;
+
+  const points = [];
+  for (const f of faces) {
+    const plane = f.getPlane();
+    const fn = plane.normal.normalize();
+    if (fn.dot(n) < 0.9999) {
+      throw new Error('livingHinge: all picked faces must be coplanar and face the same direction.');
+    }
+    const dist = plane.origin.x * n.x + plane.origin.y * n.y + plane.origin.z * n.z;
+    if (Math.abs(dist - firstDist) > 1e-3) {
+      throw new Error('livingHinge: all picked faces must lie in the same plane.');
+    }
+    points.push(...facePoints(f));
+  }
   if (points.length < 3) {
     throw new Error('livingHinge: picked face must have at least 3 vertices.');
   }
@@ -38,7 +53,7 @@ function sheetFrameForFace(face, ctx) {
     zDir = worldZ;
   } else {
     zDir = n;
-    xDir = plane.xDirection.normalize();
+    xDir = firstPlane.xDirection.normalize();
     yDir = zDir.cross(xDir).normalize();
   }
 
@@ -161,11 +176,11 @@ export class LivingHinge extends Feature.with({
 
   buildTool(ctx) {
     const faces = this.facesOf(this.values.face);
-    if (faces.length !== 1) {
-      throw new Error(`livingHinge: pick exactly one planar sheet face (got ${faces.length}).`);
+    if (faces.length === 0) {
+      throw new Error('livingHinge: pick at least one planar sheet face.');
     }
 
-    const frameInfo = sheetFrameForFace(faces[0], ctx);
+    const frameInfo = sheetFrameForFaces(faces, ctx);
     const thickness = this.values.depth ?? frameInfo.thickness;
     const x = this.values.x;
     const width = this.values.width;

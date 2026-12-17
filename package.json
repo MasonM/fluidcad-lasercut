@@ -31,11 +31,11 @@
     "prepublishOnly": "npm run build"
   },
   "peerDependencies": {
-    "fluidcad": "^0.1.0"
+    "fluidcad": "^0.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "fluidcad": "0.1.0",
+    "fluidcad": "0.2.0",
     "typescript": "^7.0.2"
   },
   "keywords": [

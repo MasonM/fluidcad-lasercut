@@ -52,7 +52,7 @@ export interface Cutout {
 }
 
 export interface SvgCutoutOptions {
-  /** Path to an `.svg` file (resolved relative to the calling script, workspace root, or cwd). */
+  /** Path to an `.svg` file (resolved relative to the calling script, project root, or cwd). */
   file?: string;
   /** Inline SVG markup string (alternative to `file`). */
   svg?: string;
@@ -84,6 +84,38 @@ export interface CutMetadataOptions {
   material?: string;
 }
 
+/** One entry in the JSON manifest written by `fluidcad export svg --flat [--slabs] --manifest`. */
+export interface FlatManifestPart {
+  /** Part label as named by FluidCAD (e.g. `"Case Front"`, `"Key 2"`). */
+  part: string;
+  /** Path to the part's flat SVG file, relative to the manifest JSON file. */
+  file: string;
+  /** Number of instances of this part to cut. */
+  quantity: number;
+  /** Optional configuration name on an assembly insert. */
+  configuration?: string;
+  /** Assembly instances belonging to this part template. */
+  instances?: ReadonlyArray<{ id: string; name: string }>;
+  /** Material id from FluidCAD's `part().material()`, or `null` if untagged. */
+  material: string | null;
+  /** Custom `property()` values published inside the part (including `cutMetadata()`). */
+  properties?: Record<string, unknown>;
+  thickness: number;
+  /** Flat pattern bounding size in document units. */
+  size: { width: number; height: number };
+  /**
+   * Flat's lower-left corner measured from the part's own origin along the flat's x and y axes
+   * (adding `origin` to a flat-file point maps it back to part-frame coordinates).
+   */
+  origin: readonly [number, number];
+}
+
+/** Manifest JSON written by `fluidcad export svg --flat [--slabs] --manifest`. */
+export interface FlatManifest {
+  unit: string;
+  parts: readonly FlatManifestPart[];
+}
+
 export interface ProcessFlatSvgOptions {
   /** Pack/nest panels tightly onto a compact sheet (allows rotation for unnamed panels). Defaults to `false`. */
   pack?: boolean;
@@ -93,7 +125,7 @@ export interface ProcessFlatSvgOptions {
   strokeWidth?: number;
   /** SVG page margin in mm. Defaults to 5. */
   margin?: number;
-  /** Optional SVG `<title>` override. Defaults to the input SVG's title (or `'Drawing'`). */
+  /** Optional SVG `<title>` override. Defaults to the input title (or `'Drawing'`). */
   title?: string;
 }
 

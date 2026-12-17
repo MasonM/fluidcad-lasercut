@@ -4,13 +4,19 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DEFAULT_PACK_SPACING, MIN_PACK_SPACING } from './pack.js';
-import { processFlatSvg, processFlatSvgsByMaterial } from './postprocess-svg.js';
+import {
+  processFlatManifestFile,
+  processFlatManifestFileByMaterial,
+  processFlatSvg,
+  processFlatSvgsByMaterial,
+} from './postprocess-svg.js';
 
-export const USAGE = `Usage: fluidcad-lasercut <input.svg> [options]
+export const USAGE = `Usage: fluidcad-lasercut <input-manifest.json | input.svg> [options]
 
-Post-process a flat SVG exported by \`fluidcad export svg --plane top --flat\`:
-apply flipForCut reflections, split sheets by material, nest panels tightly,
-and record named panel offsets for artwork registration.
+Post-process a flat-pattern manifest (and its per-part SVGs) exported by
+\`fluidcad export svg --flat [--slabs] --manifest\`, or a single flat SVG:
+expand part quantities, apply flipForCut reflections, split sheets by material,
+nest panels tightly, and record named panel offsets for artwork registration.
 
 Options:
   -o, --out <path>       Output SVG path (defaults to <input>-lasercut.svg in cwd;
@@ -48,6 +54,9 @@ export function parseLength(raw: string | undefined, flag: string, allowZero: bo
 
 export function svgBaseName(filePath: string): string {
   const base = basename(filePath)
+    .replace(/-flat-manifest\.json$/i, '')
+    .replace(/-manifest\.json$/i, '')
+    .replace(/\.json$/i, '')
     .replace(/-flat\.svg$/i, '')
     .replace(/\.svg$/i, '');
   return base || 'drawing';
@@ -72,7 +81,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliOptions {
   }
 
   if (positionals.length === 0) {
-    throw new Error('Missing input SVG path. Usage: fluidcad-lasercut <input.svg> [options]');
+    throw new Error(
+      'Missing input path. Usage: fluidcad-lasercut <input-manifest.json | input.svg> [options]',
+    );
   }
   if (positionals.length > 1) {
     throw new Error(
@@ -107,20 +118,24 @@ export function runCli(argv: readonly string[]): void {
 
   const inputPath = resolve(opts.input!);
   if (!existsSync(inputPath)) {
-    throw new Error(`Input SVG not found: ${inputPath}`);
+    throw new Error(`Input file not found: ${inputPath}`);
   }
-  const svgText = readFileSync(inputPath, 'utf8');
+
+  const isManifest = inputPath.toLowerCase().endsWith('.json');
   const title = svgBaseName(inputPath);
+  const processOpts = {
+    pack: opts.pack,
+    spacing: opts.spacing,
+    strokeWidth: opts.strokeWidth,
+    margin: opts.margin,
+    title,
+  };
 
   if (opts.out?.includes('{material}')) {
     const templatePath = resolve(opts.out);
-    const result = processFlatSvgsByMaterial(svgText, {
-      pack: opts.pack,
-      spacing: opts.spacing,
-      strokeWidth: opts.strokeWidth,
-      margin: opts.margin,
-      title,
-    });
+    const result = isManifest
+      ? processFlatManifestFileByMaterial(inputPath, processOpts)
+      : processFlatSvgsByMaterial(readFileSync(inputPath, 'utf8'), processOpts);
 
     for (const [mat, sheet] of Object.entries(result.sheets)) {
       if (mat.includes('/') || mat.includes('\\') || mat === '..' || mat === '.') {
@@ -148,13 +163,9 @@ export function runCli(argv: readonly string[]): void {
     throw new Error(`Output directory does not exist: ${outDir}`);
   }
 
-  const result = processFlatSvg(svgText, {
-    pack: opts.pack,
-    spacing: opts.spacing,
-    strokeWidth: opts.strokeWidth,
-    margin: opts.margin,
-    title,
-  });
+  const result = isManifest
+    ? processFlatManifestFile(inputPath, processOpts)
+    : processFlatSvg(readFileSync(inputPath, 'utf8'), processOpts);
 
   writeFileSync(outPath, result.svg, 'utf8');
   console.log(`Wrote ${outPath} (${result.panels.length} panel${result.panels.length === 1 ? '' : 's'})`);

@@ -10,10 +10,16 @@ import { parseCliArgs, parseLength, svgBaseName } from '../dist/cli.js';
 import {
   cutCircles,
   cutMetadata,
+  processFlatManifest,
   processFlatSvg,
   readPanelOffsets,
 } from '../dist/index.js';
-import { assertClose, exportCurrentFlatSvg, setupOC } from './setup.mjs';
+import {
+  assertClose,
+  exportCurrentFlatManifest,
+  setupOC,
+  writeFlatManifestToDir,
+} from './setup.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
@@ -43,18 +49,20 @@ describe('CLI parsing (pure)', () => {
   });
 
   describe('svgBaseName', () => {
-    it('strips -flat.svg and .svg suffixes and falls back to "drawing"', () => {
+    it('strips manifest and svg suffixes and falls back to "drawing"', () => {
+      assert.equal(svgBaseName('/proj/stand-flat-manifest.json'), 'stand');
+      assert.equal(svgBaseName('/proj/stand-manifest.json'), 'stand');
       assert.equal(svgBaseName('/proj/stand-flat.svg'), 'stand');
       assert.equal(svgBaseName('/proj/panels.svg'), 'panels');
-      assert.equal(svgBaseName('/proj/monochord_lasercut-flat.svg'), 'monochord_lasercut');
+      assert.equal(svgBaseName('/proj/monochord_lasercut-flat-manifest.json'), 'monochord_lasercut');
     });
   });
 
   describe('parseCliArgs', () => {
-    it('parses positional input SVG and short/long options', () => {
+    it('parses positional input path and short/long options', () => {
       assert.deepEqual(
         parseCliArgs([
-          'stand-flat.svg',
+          'stand-flat-manifest.json',
           '-o',
           'out.svg',
           '--spacing',
@@ -66,7 +74,7 @@ describe('CLI parsing (pure)', () => {
         ]),
         {
           help: false,
-          input: 'stand-flat.svg',
+          input: 'stand-flat-manifest.json',
           out: 'out.svg',
           pack: false,
           spacing: 3.5,
@@ -82,22 +90,22 @@ describe('CLI parsing (pure)', () => {
     });
 
     it('parses -p / --pack and enforces minimum pack spacing of 1 mm', () => {
-      assert.equal(parseCliArgs(['in.svg', '-p']).pack, true);
-      assert.equal(parseCliArgs(['in.svg', '--pack', '--spacing', '1']).spacing, 1);
+      assert.equal(parseCliArgs(['in.json', '-p']).pack, true);
+      assert.equal(parseCliArgs(['in.json', '--pack', '--spacing', '1']).spacing, 1);
       assert.throws(
-        () => parseCliArgs(['in.svg', '--pack', '--spacing', '0.5']),
+        () => parseCliArgs(['in.json', '--pack', '--spacing', '0.5']),
         /Pack spacing must be at least 1 mm/,
       );
       assert.throws(
-        () => parseCliArgs(['in.svg', '-p', '--spacing', '0']),
+        () => parseCliArgs(['in.json', '-p', '--spacing', '0']),
         /Pack spacing must be at least 1 mm/,
       );
     });
 
     it('defaults optional flags to undefined (and pack to false) when omitted', () => {
-      assert.deepEqual(parseCliArgs(['in.svg']), {
+      assert.deepEqual(parseCliArgs(['in.json']), {
         help: false,
-        input: 'in.svg',
+        input: 'in.json',
         out: undefined,
         pack: false,
         spacing: undefined,
@@ -107,13 +115,13 @@ describe('CLI parsing (pure)', () => {
     });
 
     it('rejects missing or extra positional arguments', () => {
-      assert.throws(() => parseCliArgs([]), /Missing input SVG path/);
-      assert.throws(() => parseCliArgs(['a.svg', 'b.svg']), /Unexpected extra positional argument/);
+      assert.throws(() => parseCliArgs([]), /Missing input path/);
+      assert.throws(() => parseCliArgs(['a.json', 'b.json']), /Unexpected extra positional argument/);
     });
   });
 });
 
-describe('processFlatSvg & CLI integration (assembly)', () => {
+describe('processFlatManifest & CLI integration (assembly)', () => {
   setupOC({ assembly: true });
 
   let tempDir;
@@ -126,7 +134,7 @@ describe('processFlatSvg & CLI integration (assembly)', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('post-processes a FluidCAD flat assembly SVG with configurable spacing and styling', () => {
+  it('expands manifest quantities and post-processes with configurable spacing and styling', () => {
     const support = part('Support Panel', () => {
       sketch('xy', () => rect([0, 0], 100, 75));
       const body = extrude(3.1);
@@ -147,8 +155,12 @@ describe('processFlatSvg & CLI integration (assembly)', () => {
     insert(strut).translate(0, 10, 35).name('Strut Panel').grounded();
     insert(lid).translate(0, 0, 75).name('Lid Panel').grounded();
 
-    const flatSvg = exportCurrentFlatSvg('stand');
-    const result = processFlatSvg(flatSvg, {
+    const exported = exportCurrentFlatManifest('stand');
+    // Support Panel is deduplicated in manifest with quantity 2.
+    assert.equal(exported.manifest.parts.length, 3);
+    assert.equal(exported.manifest.parts[0].quantity, 2);
+
+    const result = processFlatManifest(exported.manifest, exported.partSvgs, {
       spacing: 5,
       strokeWidth: 0.2,
       margin: 3,
@@ -168,15 +180,14 @@ describe('processFlatSvg & CLI integration (assembly)', () => {
       );
     }
 
-    // Run CLI binary directly on the flat SVG file
-    const inSvg = resolve(tempDir, 'stand-flat.svg');
+    // Run CLI binary directly on the manifest JSON file
+    const manifestPath = writeFlatManifestToDir(tempDir, 'stand', exported);
     const outSvg = resolve(tempDir, 'cli-output.svg');
-    writeFileSync(inSvg, flatSvg, 'utf8');
     execFileSync(
       process.execPath,
       [
         resolve(ROOT, 'dist', 'cli.js'),
-        inSvg,
+        manifestPath,
         '-o',
         outSvg,
         '--spacing',
@@ -192,17 +203,31 @@ describe('processFlatSvg & CLI integration (assembly)', () => {
     const cliSvg = readFileSync(outSvg, 'utf8');
     assert.ok(cliSvg.includes('<svg '));
     assert.ok(cliSvg.includes('stroke-width="0.1"'));
+
+    // Also verify CLI works on a single flat SVG file directly
+    const singleSvgPath = resolve(tempDir, exported.manifest.parts[0].file);
+    const singleOut = resolve(tempDir, 'single-output.svg');
+    execFileSync(
+      process.execPath,
+      [resolve(ROOT, 'dist', 'cli.js'), singleSvgPath, '-o', singleOut],
+      { encoding: 'utf8' },
+    );
+    assert.ok(readFileSync(singleOut, 'utf8').includes('<circle '));
   });
 
-  it('rejects negative spacing and empty SVGs', () => {
+  it('rejects negative spacing and empty SVGs/manifests', () => {
     const plate = part('Plate', () => {
       sketch('xy', () => rect([0, 0], 40, 25));
       extrude(3);
     });
     insert(plate).grounded();
-    const flatSvg = exportCurrentFlatSvg('plate');
+    const { manifest, partSvgs } = exportCurrentFlatManifest('plate');
 
-    assert.throws(() => processFlatSvg(flatSvg, { spacing: -1 }), /spacing/i);
+    assert.throws(() => processFlatManifest(manifest, partSvgs, { spacing: -1 }), /spacing/i);
+    assert.throws(
+      () => processFlatManifest({ unit: 'mm', parts: [] }, {}),
+      /no panels/i,
+    );
     assert.throws(
       () => processFlatSvg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>'),
       /no panels/i,
@@ -210,10 +235,10 @@ describe('processFlatSvg & CLI integration (assembly)', () => {
   });
 });
 
-describe('processFlatSvg (single-part .part.js scene)', () => {
+describe('processFlatManifest (single-part .part.js scene)', () => {
   setupOC();
 
-  it('preserves exact panel bounds, circles, and partId/flipForCut from a part() scene SVG', () => {
+  it('preserves exact panel bounds, circles, and partId/flipForCut from a part() manifest', () => {
     part('Plate', () => {
       cutMetadata({ partId: 'single_plate', flipForCut: true });
       sketch('xy', () => rect([0, 0], 40, 25));
@@ -221,8 +246,8 @@ describe('processFlatSvg (single-part .part.js scene)', () => {
       cutCircles(body, 3, [{ radius: 4, x: 20, y: 12.5 }]);
     });
 
-    const flatSvg = exportCurrentFlatSvg('plate');
-    const result = processFlatSvg(flatSvg, { margin: 0 });
+    const { manifest, partSvgs } = exportCurrentFlatManifest('plate');
+    const result = processFlatManifest(manifest, partSvgs, { margin: 0 });
 
     assert.equal(result.panels.length, 1);
     assertClose(result.panels[0].width, 40);

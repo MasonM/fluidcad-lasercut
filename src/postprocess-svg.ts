@@ -1,4 +1,5 @@
-import type { Svg } from '@svgdotjs/svg.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import {
   DEFAULT_PACK_SPACING,
   exactPlacedBounds2D,
@@ -12,11 +13,12 @@ import {
 import { FLIP_FOR_CUT_PROPERTY, MATERIAL_PROPERTY, PART_ID_PROPERTY } from './helpers.js';
 import {
   composeSheetSvg,
-  parseFluidCadSvg,
-  type ParsedFluidCadPanel,
+  parseFlatSvg,
+  type ParsedFlatSvg,
   type SheetPlacementItem,
 } from './svg-compose.js';
 import type {
+  FlatManifest,
   PanelPlacement,
   ProcessFlatSvgOptions,
   ProcessFlatSvgResult,
@@ -25,11 +27,15 @@ import type {
 } from './types.js';
 
 interface PanelEntry {
-  panel: ParsedFluidCadPanel;
+  name: string;
+  instanceId?: string;
+  parsed: ParsedFlatSvg;
   partId?: string;
   material?: string;
   flipForCut: boolean;
 }
+
+export type PartSvgSource = Record<string, string> | ((file: string) => string);
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
@@ -62,37 +68,72 @@ function validateOptions(options: ProcessFlatSvgOptions): {
   };
 }
 
-function extractPanelEntries(svgText: string): {
-  root: Svg;
-  title?: string;
-  entries: PanelEntry[];
-} {
-  const parsed = parseFluidCadSvg(svgText);
-  if (parsed.panels.length === 0) {
-    throw new Error('The input SVG has no panels to process.');
+function resolveSvgText(source: PartSvgSource, file: string): string {
+  const text = typeof source === 'function' ? source(file) : source[file];
+  if (typeof text !== 'string') {
+    throw new Error(`Flat SVG file "${file}" referenced by manifest was not found.`);
+  }
+  return text;
+}
+
+function extractEntriesFromManifest(
+  manifest: FlatManifest,
+  partSvgs: PartSvgSource,
+): PanelEntry[] {
+  if (!manifest || !Array.isArray(manifest.parts)) {
+    throw new Error('Invalid flat manifest: missing parts array.');
+  }
+  if (manifest.parts.length === 0) {
+    throw new Error('The flat manifest has no panels to process.');
   }
 
   const seenPartIds = new Set<string>();
   const entries: PanelEntry[] = [];
-  for (const panel of parsed.panels) {
-    const partId = nonEmptyString(panel.properties?.[PART_ID_PROPERTY]);
-    if (partId) {
-      if (seenPartIds.has(partId)) {
-        throw new Error(`Duplicate partId "${partId}" found across multiple panel instances.`);
-      }
-      seenPartIds.add(partId);
+
+  for (const part of manifest.parts) {
+    const quantity = part.quantity ?? 1;
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      throw new Error(`Invalid quantity ${quantity} for part "${part.part}".`);
     }
+    const svgText = resolveSvgText(partSvgs, part.file);
+    const parsed = parseFlatSvg(svgText, part.origin);
+    if (!parsed) {
+      continue;
+    }
+
+    const partId = nonEmptyString(part.properties?.[PART_ID_PROPERTY]);
     const material =
-      nonEmptyString(panel.properties?.[MATERIAL_PROPERTY]) ?? nonEmptyString(panel.material);
-    const flipForCut = panel.properties?.[FLIP_FOR_CUT_PROPERTY] === true;
-    entries.push({ panel, partId, material, flipForCut });
+      nonEmptyString(part.properties?.[MATERIAL_PROPERTY]) ?? nonEmptyString(part.material);
+    const flipForCut = part.properties?.[FLIP_FOR_CUT_PROPERTY] === true;
+
+    for (let k = 0; k < quantity; k++) {
+      if (partId) {
+        if (seenPartIds.has(partId)) {
+          throw new Error(`Duplicate partId "${partId}" found across multiple panel instances.`);
+        }
+        seenPartIds.add(partId);
+      }
+      const inst = part.instances?.[k];
+      const name = inst?.name ?? (quantity > 1 ? `${part.part} #${k + 1}` : part.part);
+      entries.push({
+        name,
+        ...(inst?.id ? { instanceId: inst.id } : {}),
+        parsed,
+        partId,
+        material,
+        flipForCut,
+      });
+    }
   }
 
-  return { root: parsed.root, title: parsed.title, entries };
+  if (entries.length === 0) {
+    throw new Error('The flat manifest has no panels to process.');
+  }
+
+  return entries;
 }
 
 function composeSheet(
-  root: Svg,
   entries: readonly PanelEntry[],
   spacing: number,
   pack: boolean,
@@ -107,15 +148,15 @@ function composeSheet(
 
   if (pack && entries.length > 0) {
     const nestInputs: NestItemInput[] = entries.map((entry) => ({
-      bounds: entry.panel.localBounds,
+      bounds: entry.parsed.localBounds,
       contour:
-        entry.partId || !entry.panel.visibleElement
+        entry.partId || entry.parsed.cutElements.length === 0
           ? []
           : extractExteriorPolygonFromElement(
-              entry.panel.visibleElement,
-              root,
-              entry.panel.origin,
-              entry.panel.localBounds,
+              entry.parsed.cutElements,
+              entry.parsed.root,
+              entry.parsed.origin,
+              entry.parsed.localBounds,
             ),
       fixedOrientation: Boolean(entry.partId),
       flipForCut: entry.flipForCut,
@@ -128,9 +169,9 @@ function composeSheet(
       const placement = placements[i];
 
       placementItems.push({
-        part: entry.panel.part,
-        origin: entry.panel.origin,
-        bounds: entry.panel.localBounds,
+        part: entry.parsed.part,
+        origin: entry.parsed.origin,
+        bounds: entry.parsed.localBounds,
         placement: {
           x: placement.x,
           y: placement.y,
@@ -140,7 +181,7 @@ function composeSheet(
       });
 
       const placedBounds = exactPlacedBounds2D(
-        entry.panel.localBounds,
+        entry.parsed.localBounds,
         entry.flipForCut,
         placement.x,
         placement.y,
@@ -151,8 +192,8 @@ function composeSheet(
       }
 
       panels.push({
-        name: entry.panel.name,
-        instanceId: entry.panel.id,
+        name: entry.name,
+        ...(entry.instanceId ? { instanceId: entry.instanceId } : {}),
         ...(entry.partId ? { partId: entry.partId } : {}),
         x: roundOffset(placedBounds.minX),
         y: roundOffset(placedBounds.minY),
@@ -173,15 +214,15 @@ function composeSheet(
   } else {
     let cursorY = 0;
     for (const entry of entries) {
-      const bounds = entry.panel.localBounds;
+      const bounds = entry.parsed.localBounds;
       const width = bounds.maxX - bounds.minX;
       const height = bounds.maxY - bounds.minY;
       const tx = entry.flipForCut ? bounds.maxX : -bounds.minX;
       const ty = cursorY - bounds.minY;
 
       placementItems.push({
-        part: entry.panel.part,
-        origin: entry.panel.origin,
+        part: entry.parsed.part,
+        origin: entry.parsed.origin,
         bounds,
         placement: { x: tx, y: ty, rotationDegrees: 0 },
         flipForCut: entry.flipForCut,
@@ -193,8 +234,8 @@ function composeSheet(
       }
 
       panels.push({
-        name: entry.panel.name,
-        instanceId: entry.panel.id,
+        name: entry.name,
+        ...(entry.instanceId ? { instanceId: entry.instanceId } : {}),
         ...(entry.partId ? { partId: entry.partId } : {}),
         x: 0,
         y: roundOffset(cursorY),
@@ -233,40 +274,11 @@ function composeSheet(
   };
 }
 
-/**
- * Post-process a flat SVG exported by `fluidcad export svg --plane top --flat`:
- * apply `flipForCut` reflections, stack or nest panels onto a compact 1:1 sheet,
- * and embed `lasercut-panel-offsets` metadata for named `partId` panels.
- */
-export function processFlatSvg(
-  svgText: string,
-  options: ProcessFlatSvgOptions = {},
-): ProcessFlatSvgResult {
-  const prepared = validateOptions(options);
-  const { root, title, entries } = extractPanelEntries(svgText);
-  return composeSheet(
-    root,
-    entries,
-    prepared.spacing,
-    prepared.pack,
-    prepared.svgOpts,
-    prepared.title ?? title ?? 'Drawing',
-  );
-}
-
-/**
- * Post-process a flat SVG exported by `fluidcad export svg --plane top --flat`
- * into one stacked or tightly packed 1:1 sheet per `material` tag
- * (reads `lasercutMaterial` property first, then FluidCAD's `part.material()`,
- * falling back to `'default'` for untagged panels).
- */
-export function processFlatSvgsByMaterial(
-  svgText: string,
-  options: ProcessFlatSvgsByMaterialOptions = {},
+function splitAndComposeByMaterial(
+  entries: readonly PanelEntry[],
+  prepared: ReturnType<typeof validateOptions>,
+  baseTitle: string,
 ): ProcessFlatSvgsByMaterialResult {
-  const prepared = validateOptions(options);
-  const { root, title, entries } = extractPanelEntries(svgText);
-
   const groups = new Map<string, PanelEntry[]>();
   for (const entry of entries) {
     const mat = entry.material ?? 'default';
@@ -278,11 +290,9 @@ export function processFlatSvgsByMaterial(
     list.push(entry);
   }
 
-  const baseTitle = prepared.title ?? title ?? 'Drawing';
   const sheets: Record<string, ProcessFlatSvgResult> = {};
   for (const [mat, matEntries] of groups) {
     sheets[mat] = composeSheet(
-      root,
       matEntries,
       prepared.spacing,
       prepared.pack,
@@ -292,4 +302,120 @@ export function processFlatSvgsByMaterial(
   }
 
   return { sheets };
+}
+
+function readManifestFromDisk(manifestPath: string): {
+  manifest: FlatManifest;
+  readPartSvg: (file: string) => string;
+} {
+  const absPath = resolve(manifestPath);
+  if (!existsSync(absPath)) {
+    throw new Error(`Input manifest not found: ${absPath}`);
+  }
+  const manifest = JSON.parse(readFileSync(absPath, 'utf8')) as FlatManifest;
+  const baseDir = dirname(absPath);
+  return {
+    manifest,
+    readPartSvg: (file: string) => {
+      const svgPath = resolve(baseDir, file);
+      if (!existsSync(svgPath)) {
+        throw new Error(`Flat SVG file "${file}" referenced by ${absPath} not found at ${svgPath}`);
+      }
+      return readFileSync(svgPath, 'utf8');
+    },
+  };
+}
+
+/**
+ * Post-process a FluidCAD flat manifest (`fluidcad export svg --flat [--slabs] --manifest`)
+ * and its per-part flat SVGs into one stacked or tightly packed 1:1 cut sheet.
+ */
+export function processFlatManifest(
+  manifest: FlatManifest,
+  partSvgs: PartSvgSource,
+  options: ProcessFlatSvgOptions = {},
+): ProcessFlatSvgResult {
+  const prepared = validateOptions(options);
+  const entries = extractEntriesFromManifest(manifest, partSvgs);
+  return composeSheet(
+    entries,
+    prepared.spacing,
+    prepared.pack,
+    prepared.svgOpts,
+    prepared.title ?? 'Drawing',
+  );
+}
+
+/**
+ * Post-process a FluidCAD flat manifest into one stacked or tightly packed 1:1 sheet per
+ * `material` tag (`lasercutMaterial` property first, then FluidCAD's `part.material()`,
+ * falling back to `'default'` for untagged panels).
+ */
+export function processFlatManifestByMaterial(
+  manifest: FlatManifest,
+  partSvgs: PartSvgSource,
+  options: ProcessFlatSvgsByMaterialOptions = {},
+): ProcessFlatSvgsByMaterialResult {
+  const prepared = validateOptions(options);
+  const entries = extractEntriesFromManifest(manifest, partSvgs);
+  return splitAndComposeByMaterial(entries, prepared, prepared.title ?? 'Drawing');
+}
+
+/** Read a FluidCAD flat manifest JSON file and its referenced per-part SVGs from disk and compose one sheet. */
+export function processFlatManifestFile(
+  manifestPath: string,
+  options: ProcessFlatSvgOptions = {},
+): ProcessFlatSvgResult {
+  const { manifest, readPartSvg } = readManifestFromDisk(manifestPath);
+  return processFlatManifest(manifest, readPartSvg, options);
+}
+
+/** Read a FluidCAD flat manifest JSON file and its referenced per-part SVGs from disk and split one sheet per material. */
+export function processFlatManifestFileByMaterial(
+  manifestPath: string,
+  options: ProcessFlatSvgsByMaterialOptions = {},
+): ProcessFlatSvgsByMaterialResult {
+  const { manifest, readPartSvg } = readManifestFromDisk(manifestPath);
+  return processFlatManifestByMaterial(manifest, readPartSvg, options);
+}
+
+/**
+ * Post-process a single flat SVG exported by `fluidcad export svg --flat [--slabs]`
+ * into a 1:1 cut sheet.
+ */
+export function processFlatSvg(
+  svgText: string,
+  options: ProcessFlatSvgOptions = {},
+): ProcessFlatSvgResult {
+  const prepared = validateOptions(options);
+  const parsed = parseFlatSvg(svgText);
+  if (!parsed) {
+    throw new Error('The input SVG has no panels to process.');
+  }
+  const title = prepared.title ?? parsed.title ?? 'Drawing';
+  const entry: PanelEntry = {
+    name: parsed.title ?? 'Drawing',
+    parsed,
+    flipForCut: false,
+  };
+  return composeSheet([entry], prepared.spacing, prepared.pack, prepared.svgOpts, title);
+}
+
+/** Post-process a single flat SVG into a single-material sheet map (`default`). */
+export function processFlatSvgsByMaterial(
+  svgText: string,
+  options: ProcessFlatSvgsByMaterialOptions = {},
+): ProcessFlatSvgsByMaterialResult {
+  const prepared = validateOptions(options);
+  const parsed = parseFlatSvg(svgText);
+  if (!parsed) {
+    throw new Error('The input SVG has no panels to process.');
+  }
+  const title = prepared.title ?? parsed.title ?? 'Drawing';
+  const entry: PanelEntry = {
+    name: parsed.title ?? 'Drawing',
+    parsed,
+    flipForCut: false,
+  };
+  return splitAndComposeByMaterial([entry], prepared, title);
 }

@@ -1,25 +1,21 @@
 import { circle, extrude, insert, part, sketch } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
-import { addRects, cutCircles, cutRects } from '../dist/index.js';
+import { cutCircles, cutRects } from '../dist/index.js';
 
 const thickness = 3.1;
 
-// Panel demonstrating native FluidCAD bosses + addRects, cutCircles, and cutRects
+// Panel demonstrating native FluidCAD bosses + cutCircles and cutRects
 export const featurePlate = part('Feature Plate', () => {
   sketch('xy', () => rect([0, 0], 75, 55));
   let body = extrude(thickness);
 
-  // Add circular mounting ears with native FluidCAD sketches (extrude fuses by default)
+  // Add circular mounting ears and a rectangular alignment boss (extrude fuses by default)
   sketch('xy', () => {
     circle([0, 27.5], 8);
     circle([75, 27.5], 8);
+    rect([30, -5], 15, 5);
   });
   body = extrude(thickness);
-
-  // Add a rectangular alignment boss along the bottom edge
-  body = addRects(body, thickness, [
-    { x: 30, y: -5, width: 15, height: 5 },
-  ]);
 
   // Cut mounting holes, an interior hole, and a semicircular edge notch
   body = cutCircles(body, thickness, [

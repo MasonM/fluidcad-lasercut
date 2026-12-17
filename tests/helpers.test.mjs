@@ -2,21 +2,29 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { extrude, part, sketch, translate } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
+import { sheetMetal } from 'fluidcad/sheet-metal';
 import {
-  addRects,
+  addTabs,
   cutCircles,
   cutMetadata,
   cutRects,
   extrudePolygon,
 } from '../dist/index.js';
-import { assertClose, assertValidScene, render, setupOC, singleSolidProps } from './setup.mjs';
+import {
+  assertClose,
+  assertValidScene,
+  exportCurrentFlatManifest,
+  render,
+  setupOC,
+  singleSolidProps,
+} from './setup.mjs';
 
 function rectBody(x, y, t) {
   sketch('xy', () => rect([0, 0], x, y));
   return extrude(t);
 }
 
-describe('composable helpers (extrudePolygon, addRects, cutRects, cutCircles, cutMetadata)', () => {
+describe('composable helpers (extrudePolygon, cutRects, cutCircles, cutMetadata)', () => {
   setupOC();
 
   const t = 3;
@@ -61,20 +69,27 @@ describe('composable helpers (extrudePolygon, addRects, cutRects, cutCircles, cu
       assertClose(props.boundingBox.max.y, 60);
       assertClose(props.volumeMm3, 40 * 20 * 2, 1);
     });
+
+    it('uses sheet-metal tab() automatically when sheetMetal() rules are active', () => {
+      part('Sheet Polygon', () => {
+        sheetMetal(t);
+        const body = extrudePolygon([
+          [0, 0],
+          [40, 0],
+          [40, 20],
+          [0, 20],
+        ]);
+        addTabs(body, t, [{ direction: 'up', x: 20, y: 20 }]);
+      });
+      const exported = exportCurrentFlatManifest('sm-poly', { slabs: false });
+      assertValidScene(undefined, 1);
+      assert.equal(exported.manifest.parts.length, 1);
+      assertClose(exported.manifest.parts[0].size.width, 40);
+      assertClose(exported.manifest.parts[0].size.height, 23);
+    });
   });
 
-  describe('addRects & cutRects', () => {
-    it('fuses additive rectangles onto a panel', () => {
-      const body = rectBody(40, 30, t);
-      addRects(body, t, [{ x: 40, y: 10, width: 5, height: 10 }]);
-      render();
-      assertValidScene(undefined, 1);
-
-      const props = singleSolidProps();
-      assertClose(props.boundingBox.max.x, 45);
-      assertClose(props.volumeMm3, (40 * 30 + 50) * t, 1);
-    });
-
+  describe('cutRects', () => {
     it('subtracts axis-aligned and rotated rectangular cutouts', () => {
       const body = rectBody(60, 50, t);
       cutRects(body, t, [

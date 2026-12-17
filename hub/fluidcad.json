@@ -2,7 +2,8 @@
   "unit": "mm",
   "package": {
     "name": "@masonm/lasercut",
-    "version": "1.0.0",
+    "version": "2.0.0",
+    "minEngine": "0.2.0",
     "description": "Features useful for lasercut workflows, e.g. finger joints and living hinges",
     "license": "MIT",
     "author": "Mason Malone",
