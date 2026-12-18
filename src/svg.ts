@@ -281,14 +281,17 @@ function samplePathElement(
   el: Path,
   circleSegments: number,
   curveSegments: number,
+  open = false,
 ): SvgPoint[][] {
-  const rawD = String(el.attr('d') ?? '').trim();
+  // svgdom retains line breaks in Inkscape attributes; PathArray expects spaces.
+  const rawD = String(el.attr('d') ?? '').trim().replace(/\s+/g, ' ');
   if (!rawD) {
     return [];
   }
-  // svg.js PathArray normalizes all relative commands and implicit repeats into absolute segments,
-  // but throws if `d` starts with whitespace (e.g. OpenSCAD's multi-line `<path d="\nM ...">`).
   const segments = Array.from(new PathArray(rawD)) as unknown as Array<[string, ...number[]]>;
+  if (open && (segments.some(([cmd]) => cmd === 'Z') || segments.filter(([cmd]) => cmd === 'M').length !== 1)) {
+    throw new Error(`Expected one open subpath in #${el.id()}.`);
+  }
   const rings: SvgPoint[][] = [];
   let current: SvgPoint[] = [];
   let cx = 0;
@@ -433,7 +436,7 @@ function samplePathElement(
     prevCmd = cmd;
   }
 
-  if (current.length >= 3) {
+  if (current.length >= (open ? 2 : 3)) {
     rings.push(current);
   }
   return rings;
@@ -515,6 +518,28 @@ function accumulatedMatrix(el: SvgElement, root: Dom): Matrix {
     cur = cur.parent();
   }
   return m;
+}
+
+export function extractOpenPaths(root: Svg, ids: readonly string[], options: ExtractContoursOptions) {
+  const { x, y, width, height } = root.viewbox();
+  if (!root.attr('viewBox') || ![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+    throw new Error('Expected a valid SVG viewBox.');
+  }
+  const all = root.find('path');
+  const paths = Object.fromEntries(ids.map((id) => {
+    // Explicitly requested paths can be on hidden construction layers.
+    const matches = all.filter((el) => el.attr('id') === id);
+    if (matches.length !== 1) throw new Error(`Expected exactly one SVG path #${id}.`);
+    const path = matches[0] as Path;
+    const [points] = samplePathElement(path, options.circleSegments ?? 32, options.curveSegments ?? 12, true);
+    if (!points) throw new Error(`Expected at least two points in #${id}.`);
+    const matrix = accumulatedMatrix(path, root);
+    return [id, points.map((p) => {
+      const { x, y } = new Point(p.x, p.y).transform(matrix);
+      return { x, y };
+    })] as const;
+  }));
+  return { viewBox: { x, y, width, height }, paths };
 }
 
 /**

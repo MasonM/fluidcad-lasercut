@@ -12,6 +12,7 @@ export {
   cutSvg,
   cutTabHoles,
   MATERIAL_PROPERTY,
+  readSvgPaths,
 } from './helpers.js';
 export {
   processFlatManifest,
@@ -22,7 +23,7 @@ export {
   processFlatSvgsByMaterial,
 } from './postprocess-svg.js';
 export { parseFlatSvg } from './svg-compose.js';
-export { readSvgSubpaths } from './svg.js';
+export { parseSvgDocument, readSvgSubpaths } from './svg.js';
 export {
   DEFAULT_PACK_SPACING,
   MIN_PACK_SPACING,

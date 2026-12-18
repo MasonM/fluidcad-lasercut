@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { extrude, sketch } from 'fluidcad/core';
 import { rect } from 'fluidcad/shapes';
-import { cutSvg } from '../dist/index.js';
+import { cutSvg, readSvgPaths } from '../dist/index.js';
 import { readSvgMetadata, writeSvgMetadata } from '../dist/svg.js';
 import { parseSvgCutoutPolygons } from '../dist/svg-cutout.js';
 import {
@@ -30,6 +30,22 @@ function polyArea(pts) {
 }
 
 describe('SVG parser & svgCutout polygons (pure)', () => {
+  it('reads open paths by ID on hidden layers in transformed viewBox coordinates', () => {
+    const svg = `<svg viewBox="-1 2 100 20">
+      <path id="line" display="none" d="M90 0v10"/>
+      <g transform="translate(3 4)" style="display:none">
+        <path id="leaf" transform="scale(2)" d="M1 2
+          c0 2 2 2 2 0"/>
+      </g>
+    </svg>`;
+    const { viewBox, paths } = readSvgPaths({ svg, ids: ['leaf', 'line'], curveSegments: 2 });
+    assert.deepEqual(viewBox, { x: -1, y: 2, width: 100, height: 20 });
+    assert.deepEqual(paths.leaf, [{ x: 5, y: 8 }, { x: 7, y: 11 }, { x: 9, y: 8 }]);
+    assert.deepEqual(paths.line, [{ x: 90, y: 0 }, { x: 90, y: 10 }]);
+    assert.throws(() => readSvgPaths({ svg, ids: ['missing'] }), /#missing/);
+    assert.throws(() => readSvgPaths({ svg: svg.replace('v10', 'v10z'), ids: ['line'] }), /open subpath/);
+  });
+
   it('parses rect, circle, ellipse, polygon, and skips defs/display=none', () => {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50">
       <defs><rect x="0" y="0" width="99" height="49"/></defs>

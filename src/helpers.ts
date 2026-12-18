@@ -12,7 +12,8 @@ import {
   orientedRectShape,
   type SketchShape2D,
 } from './geometry.js';
-import { applySvgCutout } from './svg-cutout.js';
+import { applySvgCutout, readSvgSource } from './svg-cutout.js';
+import { extractOpenPaths, parseSvgDocument, type ExtractContoursOptions } from './svg.js';
 import type {
   CircleFeature,
   CutMetadataOptions,
@@ -151,18 +152,7 @@ export function cutTabHoles(
   return cutSubtractiveBatches(target, shapes);
 }
 
-/**
- * Cut an SVG file or inline SVG cleanly through `target`, preserving nested islands.
- * Relative paths resolve against the calling part file's directory, project root, then cwd.
- */
-export function cutSvg(
-  target: ISceneObject,
-  thickness: number,
-  cutout: SvgCutout,
-): ISceneObject {
-  if (thickness <= 0) {
-    throw new Error(`Thickness must be positive, got ${thickness}.`);
-  }
+function svgSearchDirs(): string[] {
   const sceneManager = getSceneManager();
   const activePart = sceneManager?.currentScene?.getActivePart?.() as {
     sourceLocation?: { filePath?: string };
@@ -176,6 +166,30 @@ export function cutSvg(
   if (rootPath) {
     searchDirs.push(rootPath);
   }
-  searchDirs.push(process.cwd());
-  return applySvgCutout(target, cutout, thickness, searchDirs);
+  return searchDirs;
+}
+
+/** Read named open paths in SVG viewBox coordinates, even on hidden layers. */
+export function readSvgPaths(options: ExtractContoursOptions & {
+  file?: string;
+  svg?: string;
+  ids: readonly string[];
+}) {
+  const { root } = parseSvgDocument(readSvgSource(options, svgSearchDirs()));
+  return extractOpenPaths(root, options.ids, options);
+}
+
+/**
+ * Cut an SVG file or inline SVG cleanly through `target`, preserving nested islands.
+ * Relative paths resolve against the calling part file's directory, project root, then cwd.
+ */
+export function cutSvg(
+  target: ISceneObject,
+  thickness: number,
+  cutout: SvgCutout,
+): ISceneObject {
+  if (thickness <= 0) {
+    throw new Error(`Thickness must be positive, got ${thickness}.`);
+  }
+  return applySvgCutout(target, cutout, thickness, svgSearchDirs());
 }

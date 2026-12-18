@@ -235,6 +235,19 @@ export const featurePlate = part('Feature Plate', () => {
 
 ## SVG Cutouts (`cutSvg`)
 
+For a shared edge rather than a closed cutout, draw one **open path** per
+edge and give each a unique SVG ID. `readSvgPaths` reads those IDs even on
+hidden layers, applying nested transforms without flipping Y or converting
+the document to millimeters. It accepts `file` (resolved like `cutSvg`) or
+inline `svg`, and optional `curveSegments` and `circleSegments`.
+
+```js
+import { readSvgPaths } from 'fluidcad-lasercut';
+
+const { viewBox, paths } = readSvgPaths({ file: './seams.svg', ids: ['edge'] });
+const edge = paths.edge.map(({ x, y }) => [x - viewBox.x, viewBox.y + viewBox.height - y]);
+```
+
 Cut arbitrary 2D vector artwork from an external `.svg` file (or inline SVG markup) cleanly through a panel with `cutSvg()`, with optional `x`, `y`, `scale`, `rotation`, and `dpi` — supporting `<path>` (lines, arcs, cubic/quadratic Béziers), `<rect>` (including rounded corners), `<circle>`, `<ellipse>`, `<polygon>`, nested `<g transform>`, physical units (`mm`, `cm`, `in`, `px`), and compound shapes with inner islands. See [examples/svg-cutouts.part.js](examples/svg-cutouts.part.js).
 
 ```js

@@ -206,6 +206,21 @@ function resolveSvgFilePath(file: string, searchDirs: readonly string[]): string
   );
 }
 
+export function readSvgSource(
+  opts: Pick<SvgCutoutOptions, 'file' | 'svg'>,
+  searchDirs: readonly string[],
+): string {
+  const hasFile = typeof opts.file === 'string' && opts.file.trim() !== '';
+  const hasSvg = typeof opts.svg === 'string' && opts.svg.trim() !== '';
+
+  if (hasFile === hasSvg) {
+    throw new Error('SVG input requires exactly one of `file` or `svg`.');
+  }
+  return hasSvg
+    ? opts.svg!
+    : readFileSync(resolveSvgFilePath(opts.file!, [...searchDirs, process.cwd()]), 'utf8');
+}
+
 /**
  * Parse an SVG cutout (file path or inline SVG markup) into model-space 2D polygon regions
  * with even-odd hole nesting, ready for extrusion and subtraction.
@@ -215,13 +230,7 @@ export function parseSvgCutoutPolygons(
   searchDirs: readonly string[] = [process.cwd()],
 ): SvgCutoutRegion[] {
   const opts: SvgCutoutOptions = typeof cutout === 'string' ? { file: cutout } : cutout;
-  const hasFile = typeof opts.file === 'string' && opts.file.trim() !== '';
-  const hasSvg = typeof opts.svg === 'string' && opts.svg.trim() !== '';
-
-  if (hasFile === hasSvg) {
-    throw new Error('svgCutout requires exactly one of `file` or `svg`.');
-  }
-
+  const svgText = readSvgSource(opts, searchDirs);
   const x = opts.x ?? 0;
   const y = opts.y ?? 0;
   const scale = opts.scale ?? 1;
@@ -240,10 +249,6 @@ export function parseSvgCutoutPolygons(
   if (!Number.isFinite(dpi) || dpi <= 0) {
     throw new Error(`svgCutout dpi must be a positive number, got ${dpi}.`);
   }
-
-  const svgText = hasSvg
-    ? opts.svg!
-    : readFileSync(resolveSvgFilePath(opts.file!, [...searchDirs, process.cwd()]), 'utf8');
 
   const { root } = parseSvgDocument(svgText);
   const frame = resolveSvgDocumentFrame(root, dpi);
