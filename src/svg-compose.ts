@@ -67,6 +67,8 @@ export interface SheetPlacementItem {
   bounds: Bounds2D;
   /** Model-space placement: translate by (x, y) after optional flip and CCW rotationDegrees. */
   placement: { x: number; y: number; rotationDegrees: number };
+  /** Optional tight placed bounding box in model XY (used for non-90° rotations). */
+  placedBounds?: Bounds2D;
   flipForCut: boolean;
 }
 
@@ -488,13 +490,15 @@ export function composeSheetSvg(
   let sheetMaxY = -Infinity;
 
   for (const item of items) {
-    const b = exactPlacedBounds2D(
-      item.bounds,
-      item.flipForCut,
-      item.placement.x,
-      item.placement.y,
-      item.placement.rotationDegrees,
-    );
+    const b =
+      item.placedBounds ??
+      exactPlacedBounds2D(
+        item.bounds,
+        item.flipForCut,
+        item.placement.x,
+        item.placement.y,
+        item.placement.rotationDegrees,
+      );
     if (b.minX < sheetMinX) sheetMinX = b.minX;
     if (b.minY < sheetMinY) sheetMinY = b.minY;
     if (b.maxX > sheetMaxX) sheetMaxX = b.maxX;

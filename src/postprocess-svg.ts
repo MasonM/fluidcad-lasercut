@@ -168,6 +168,17 @@ function composeSheet(
       const entry = entries[i];
       const placement = placements[i];
 
+      const placedBounds =
+        entry.partId || Math.abs(placement.rotationDegrees % 90) < 1e-6
+          ? exactPlacedBounds2D(
+              entry.parsed.localBounds,
+              entry.flipForCut,
+              placement.x,
+              placement.y,
+              placement.rotationDegrees,
+            )
+          : placement.placedBounds;
+
       placementItems.push({
         part: entry.parsed.part,
         origin: entry.parsed.origin,
@@ -177,16 +188,10 @@ function composeSheet(
           y: placement.y,
           rotationDegrees: placement.rotationDegrees,
         },
+        placedBounds,
         flipForCut: entry.flipForCut,
       });
 
-      const placedBounds = exactPlacedBounds2D(
-        entry.parsed.localBounds,
-        entry.flipForCut,
-        placement.x,
-        placement.y,
-        placement.rotationDegrees,
-      );
       if (placedBounds.maxY > sheetTop) {
         sheetTop = placedBounds.maxY;
       }

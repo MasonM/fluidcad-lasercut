@@ -162,6 +162,42 @@ describe('packing & SVG metadata (pure)', () => {
         'Small square must not invade the reserved bounding box of a named panel',
       );
     });
+
+    it('pre-aligns obliquely rotated slender concave shapes via MABR for tight nesting', () => {
+      // Simulate crooked/cranked levers exported at an arbitrary ~32-degree angle.
+      const rad = (32 * Math.PI) / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const base = [
+        { x: 0, y: 0 },
+        { x: 90, y: 0 },
+        { x: 90, y: 8 },
+        { x: 30, y: 14 },
+        { x: 0, y: 14 },
+      ];
+      const oblique = base.map((p) => ({ x: p.x * c - p.y * s, y: p.x * s + p.y * c }));
+      const rawBounds = {
+        minX: Math.min(...oblique.map((p) => p.x)),
+        minY: Math.min(...oblique.map((p) => p.y)),
+        maxX: Math.max(...oblique.map((p) => p.x)),
+        maxY: Math.max(...oblique.map((p) => p.y)),
+      };
+      const rawBoxArea = (rawBounds.maxX - rawBounds.minX) * (rawBounds.maxY - rawBounds.minY);
+      const items = Array.from({ length: 6 }, () => ({
+        bounds: rawBounds,
+        contour: oblique,
+        fixedOrientation: false,
+        flipForCut: false,
+      }));
+
+      const result = nestPanels(items, 2);
+      const sheetArea = result.sheetBounds.maxX * result.sheetBounds.maxY;
+      // 6 oblique AABBs would take ~6 * rawBoxArea (~27,000 mm^2); MABR + interlocking packs < 10,000 mm^2.
+      assert.ok(
+        sheetArea < rawBoxArea * 3,
+        `Expected MABR-aligned packed area (${sheetArea.toFixed(1)}) < 3x single raw AABB (${(rawBoxArea * 3).toFixed(1)})`,
+      );
+    });
   });
 
   describe('exactPlacedBounds2D', () => {
